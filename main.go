@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"os/signal"
+	"path"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"quicktty/internal/auth"
+	"quicktty/internal/config"
+	appcrypto "quicktty/internal/crypto"
+	"quicktty/internal/db"
+	"quicktty/internal/handler"
+	"quicktty/internal/middleware"
+	"quicktty/internal/service"
+)
+
+//go:embed all:webdist
+var embeddedWeb embed.FS
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("QuickTTY configuration error: %v", err)
+	}
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("QuickTTY database error: %v", err)
+	}
+	defer database.Close()
+
+	generatedPassword, seeded, err := db.SeedAdmin(database, cfg.InitAdminUser, cfg.InitAdminPass)
+	if err != nil {
+		log.Fatalf("QuickTTY initial administrator error: %v", err)
+	}
+	if seeded {
+		if generatedPassword != "" {
+			fmt.Printf("\n  QuickTTY initial administrator created\n  Username: %s\n  Password: %s\n  Change this password after signing in.\n\n",
+				cfg.InitAdminUser, generatedPassword)
+		} else {
+			log.Printf("initial administrator %q created from APP_INIT_ADMIN_PASS", cfg.InitAdminUser)
+		}
+	}
+
+	cipher, err := appcrypto.NewAESGCM(cfg.MasterKey)
+	if err != nil {
+		log.Fatalf("QuickTTY crypto error: %v", err)
+	}
+	jwtManager := auth.NewJWTManager(cfg.JWTSecret)
+	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
+	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
+	defer sftpPool.Close()
+
+	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager}
+	userHandler := &handler.UserHandler{DB: database}
+	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
+	commandHandler := &handler.CommandHandler{DB: database}
+	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient}
+	sftpHandler := &handler.SFTPHandler{DB: database, SSH: sshClient, Pool: sftpPool}
+
+	router, err := buildRouter(
+		authHandler, userHandler, hostHandler, commandHandler, wsHandler, sftpHandler,
+		&middleware.Auth{DB: database, JWT: jwtManager},
+	)
+	if err != nil {
+		log.Fatalf("QuickTTY route error: %v", err)
+	}
+
+	server := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: terminal WebSockets and file transfers are long-lived.
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("QuickTTY listening on %s (database: %s)", cfg.ListenAddr, cfg.DBPath)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("QuickTTY HTTP error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("QuickTTY shutting down...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("QuickTTY shutdown error: %v", err)
+	}
+}
+
+func buildRouter(
+	authHandler *handler.AuthHandler,
+	userHandler *handler.UserHandler,
+	hostHandler *handler.HostHandler,
+	commandHandler *handler.CommandHandler,
+	wsHandler *handler.WSSSHHandler,
+	sftpHandler *handler.SFTPHandler,
+	authMiddleware *middleware.Auth,
+) (*gin.Engine, error) {
+	gin.SetMode(gin.ReleaseMode)
+	router := gin.New()
+	router.HandleMethodNotAllowed = true
+	_ = router.SetTrustedProxies(nil)
+	router.Use(gin.Recovery())
+	router.Use(middleware.SecurityHeaders())
+	router.Use(accessLogger())
+
+	webFS, err := fs.Sub(embeddedWeb, "webdist")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded frontend: %w", err)
+	}
+	indexHTML, err := fs.ReadFile(webFS, "index.html")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded index.html: %w", err)
+	}
+
+	api := router.Group("/api")
+	api.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "name": "QuickTTY"})
+	})
+	api.POST("/auth/login", authHandler.Login)
+
+	private := api.Group("")
+	private.Use(authMiddleware.RequireAuth())
+	{
+		private.GET("/auth/me", authHandler.Me)
+		private.POST("/auth/change-password", authHandler.ChangePassword)
+
+		private.GET("/hosts", hostHandler.List)
+		private.GET("/hosts/groups", hostHandler.Groups)
+		private.POST("/hosts", hostHandler.Create)
+		private.GET("/hosts/:id", hostHandler.Get)
+		private.PUT("/hosts/:id", hostHandler.Update)
+		private.DELETE("/hosts/:id", hostHandler.Delete)
+		private.POST("/hosts/:id/test", hostHandler.Test)
+
+		private.GET("/commands", commandHandler.List)
+		private.GET("/commands/match", commandHandler.Match)
+		private.POST("/commands", commandHandler.Create)
+		private.PUT("/commands/:id", commandHandler.Update)
+		private.DELETE("/commands/:id", commandHandler.Delete)
+
+		private.GET("/sftp/:hostId/list", sftpHandler.List)
+		private.POST("/sftp/:hostId/mkdir", sftpHandler.Mkdir)
+		private.POST("/sftp/:hostId/rename", sftpHandler.Rename)
+		private.DELETE("/sftp/:hostId/remove", sftpHandler.Remove)
+		private.GET("/sftp/:hostId/read", sftpHandler.Read)
+		private.PUT("/sftp/:hostId/write", sftpHandler.Write)
+		private.POST("/sftp/:hostId/upload", sftpHandler.Upload)
+		private.GET("/sftp/:hostId/download", sftpHandler.Download)
+
+		private.GET("/ws/ssh/:hostId", wsHandler.Connect)
+
+		admin := private.Group("/users")
+		admin.Use(middleware.RequireAdmin())
+		{
+			admin.GET("", userHandler.List)
+			admin.POST("", userHandler.Create)
+			admin.PUT("/:id", userHandler.Update)
+			admin.POST("/:id/password", userHandler.ResetPassword)
+			admin.DELETE("/:id", userHandler.Delete)
+		}
+	}
+
+	router.NoRoute(func(c *gin.Context) {
+		requestPath := c.Request.URL.Path
+		if strings.HasPrefix(requestPath, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "接口不存在"})
+			return
+		}
+
+		rel := strings.TrimPrefix(path.Clean(requestPath), "/")
+		if rel == "" || rel == "." {
+			serveIndex(c, indexHTML)
+			return
+		}
+		if data, readErr := fs.ReadFile(webFS, rel); readErr == nil {
+			contentType := mime.TypeByExtension(path.Ext(rel))
+			if contentType == "" {
+				contentType = http.DetectContentType(data)
+			}
+			if strings.HasPrefix(rel, "assets/") {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				c.Header("Cache-Control", "public, max-age=3600")
+			}
+			c.Data(http.StatusOK, contentType, data)
+			return
+		}
+
+		if strings.HasPrefix(rel, "assets/") {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		// Client-side routes fall back to the embedded application shell.
+		serveIndex(c, indexHTML)
+	})
+
+	return router, nil
+}
+
+func serveIndex(c *gin.Context, index []byte) {
+	c.Header("Cache-Control", "no-cache")
+	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
+}
+
+func accessLogger() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		// Never log the query string: WebSocket and native download URLs carry
+		// a short-lived access token there for browser APIs that cannot set headers.
+		log.Printf("%s %s %d %s", c.Request.Method, c.Request.URL.Path, c.Writer.Status(), time.Since(start).Round(time.Millisecond))
+	}
+}

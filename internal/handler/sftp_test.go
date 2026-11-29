@@ -1,0 +1,122 @@
+package handler
+
+import (
+	"sort"
+	"testing"
+	"time"
+
+	"quicktty/internal/model"
+)
+
+func TestSanitizeRelativePath(t *testing.T) {
+	valid := map[string]string{
+		"my-app/conf/app.yaml": "my-app/conf/app.yaml",
+		"./a/./b":              "a/b",
+		`folder\sub\file.txt`:  "folder/sub/file.txt",
+		"file.txt":             "file.txt",
+		"":                     "",
+	}
+	for input, want := range valid {
+		got, err := sanitizeRelativePath(input)
+		if err != nil {
+			t.Fatalf("%q: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("%q: got %q, want %q", input, got, want)
+		}
+	}
+
+	for _, input := range []string{"../evil", "a/../../b", "a/..", `a\..\b`, "bad\x00name"} {
+		if _, err := sanitizeRelativePath(input); err == nil {
+			t.Fatalf("expected %q to be rejected", input)
+		}
+	}
+}
+
+func TestSanitizeFilename(t *testing.T) {
+	cases := map[string]string{
+		"file.txt":            "file.txt",
+		"../../etc/passwd":    "passwd",
+		`..\..\windows\hosts`: "hosts",
+		"..":                  "",
+		".":                   "",
+		"":                    "",
+	}
+	for input, want := range cases {
+		if got := sanitizeFilename(input); got != want {
+			t.Fatalf("sanitizeFilename(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestBinaryDetection(t *testing.T) {
+	if isBinaryContent([]byte("plain text")) {
+		t.Fatal("text should not be binary")
+	}
+	if !isBinaryContent(append([]byte("header"), 0, 'x')) {
+		t.Fatal("NUL byte should be detected")
+	}
+	// NUL after the first 512 bytes is intentionally outside the sampling window.
+	content := make([]byte, 600)
+	for i := range content {
+		content[i] = 'a'
+	}
+	content[550] = 0
+	if isBinaryContent(content) {
+		t.Fatal("only the first 512 bytes are inspected")
+	}
+}
+
+func TestSortEntriesGroupsDirectories(t *testing.T) {
+	now := time.Now()
+	entries := []fileEntry{
+		{Name: "b.txt", Size: 20, ModTime: now.Add(2 * time.Hour)},
+		{Name: "a-dir", IsDir: true},
+		{Name: "a.txt", Size: 10, ModTime: now},
+		{Name: "z-dir", IsDir: true},
+	}
+	sortEntries(entries, "size", "asc")
+	if !entries[0].IsDir || !entries[1].IsDir {
+		t.Fatal("directories should remain grouped first")
+	}
+	if entries[2].Name != "a.txt" || entries[3].Name != "b.txt" {
+		t.Fatalf("unexpected size order: %+v", entries)
+	}
+
+	sort.Slice(entries, func(i, j int) bool { return false })
+	sortEntries(entries, "size", "desc")
+	if entries[2].Name != "b.txt" || entries[3].Name != "a.txt" {
+		t.Fatalf("unexpected descending order: %+v", entries)
+	}
+}
+
+func TestNormalizeCommandRequest(t *testing.T) {
+	request := commandRequest{
+		Title:   "  Disk usage  ",
+		Content: "df -h\r\n",
+		Targets: []model.OSTarget{
+			{OSName: "Ubuntu", OSVersion: "22.04"},
+			{OSName: "ubuntu", OSVersion: "22.04"},
+			{OSName: "*", OSVersion: "*"},
+		},
+	}
+	if err := normalizeCommandRequest(&request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Title != "Disk usage" || request.Content != "df -h" {
+		t.Fatalf("normalization failed: %+v", request)
+	}
+	if len(request.Targets) != 2 || request.Targets[0].OSName != "ubuntu" {
+		t.Fatalf("targets were not normalized/deduplicated: %+v", request.Targets)
+	}
+
+	empty := commandRequest{Title: "x", Content: "y"}
+	if err := normalizeCommandRequest(&empty); err == nil {
+		t.Fatal("expected missing targets to fail")
+	}
+
+	invalid := commandRequest{Title: "x", Content: "y", Targets: []model.OSTarget{{OSName: "../evil", OSVersion: "1"}}}
+	if err := normalizeCommandRequest(&invalid); err == nil {
+		t.Fatal("expected invalid OS name to fail")
+	}
+}

@@ -1,0 +1,130 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	_ "modernc.org/sqlite"
+)
+
+// Open creates the parent directory, opens the SQLite database and applies the
+// connection settings and schema needed by the application.
+func Open(path string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, fmt.Errorf("create database directory: %w", err)
+	}
+
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	// A single connection makes the per-connection PRAGMAs deterministic for
+	// this small deployment while WAL still keeps reads cheap.
+	database.SetMaxOpenConns(1)
+	database.SetMaxIdleConns(1)
+	database.SetConnMaxLifetime(0)
+
+	if err := database.Ping(); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+
+	pragmas := []string{
+		"PRAGMA journal_mode = WAL",
+		"PRAGMA synchronous = NORMAL",
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA busy_timeout = 5000",
+	}
+	for _, stmt := range pragmas {
+		if _, err := database.Exec(stmt); err != nil {
+			_ = database.Close()
+			return nil, fmt.Errorf("apply %q: %w", stmt, err)
+		}
+	}
+
+	var journalMode string
+	if err := database.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("verify WAL mode: %w", err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		_ = database.Close()
+		return nil, fmt.Errorf("sqlite did not enable WAL mode (got %q)", journalMode)
+	}
+
+	if err := migrate(database); err != nil {
+		_ = database.Close()
+		return nil, err
+	}
+
+	// Credentials live in this file; keep it private when the filesystem allows.
+	_ = os.Chmod(path, 0o600)
+
+	return database, nil
+}
+
+func migrate(database *sql.DB) error {
+	ddl := `
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS hosts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    group_name TEXT NOT NULL DEFAULT '默认分组',
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    username TEXT NOT NULL,
+    auth_type TEXT NOT NULL CHECK (auth_type IN ('password', 'key')),
+    encrypted_password TEXT DEFAULT '',
+    encrypted_private_key TEXT DEFAULT '',
+    encrypted_passphrase TEXT DEFAULT '',
+    os_name TEXT DEFAULT '',
+    os_version TEXT DEFAULT '',
+    remark TEXT DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_hosts_user_id ON hosts(user_id);
+
+CREATE TABLE IF NOT EXISTS commands (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    is_shared INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_commands_scope ON commands(is_shared, user_id);
+
+CREATE TABLE IF NOT EXISTS command_os_targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    command_id INTEGER NOT NULL,
+    os_name TEXT NOT NULL,
+    os_version TEXT NOT NULL,
+    FOREIGN KEY (command_id) REFERENCES commands(id) ON DELETE CASCADE,
+    UNIQUE(command_id, os_name, os_version)
+);
+CREATE INDEX IF NOT EXISTS idx_cmd_targets_match ON command_os_targets(os_name, os_version);
+`
+	if _, err := database.Exec(ddl); err != nil {
+		return fmt.Errorf("apply schema: %w", err)
+	}
+	return nil
+}

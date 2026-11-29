@@ -1,0 +1,19 @@
+# Build output
+/quicktty
+/data/
+*.log
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# SQLite runtime files
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend dependencies / tooling
+web/node_modules/
+web/dist/
+.DS_Store

@@ -1,0 +1,85 @@
+package config
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Config contains the process-level settings required by the application.
+type Config struct {
+	MasterKey     []byte
+	JWTSecret     []byte
+	ListenAddr    string
+	DBPath        string
+	InitAdminUser string
+	InitAdminPass string
+}
+
+// Load reads and validates all environment configuration. It intentionally
+// fails fast when APP_MASTER_KEY is missing or malformed.
+func Load() (*Config, error) {
+	rawMaster := strings.TrimSpace(os.Getenv("APP_MASTER_KEY"))
+	if rawMaster == "" {
+		return nil, errors.New("APP_MASTER_KEY is required (use 64 hex characters or base64 of 32 bytes)")
+	}
+
+	masterKey, err := decodeMasterKey(rawMaster)
+	if err != nil {
+		return nil, fmt.Errorf("invalid APP_MASTER_KEY: %w", err)
+	}
+
+	cfg := &Config{
+		MasterKey:     masterKey,
+		ListenAddr:    envOr("APP_LISTEN_ADDR", ":8080"),
+		DBPath:        envOr("APP_DB_PATH", "./data/webssh.db"),
+		InitAdminUser: envOr("APP_INIT_ADMIN_USER", "admin"),
+		InitAdminPass: os.Getenv("APP_INIT_ADMIN_PASS"),
+	}
+
+	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {
+		cfg.JWTSecret = []byte(secret)
+	} else {
+		mac := hmac.New(sha256.New, masterKey)
+		_, _ = mac.Write([]byte("jwt-secret"))
+		cfg.JWTSecret = mac.Sum(nil)
+	}
+
+	return cfg, nil
+}
+
+func decodeMasterKey(value string) ([]byte, error) {
+	// A 64-character hexadecimal key is the preferred printable form.
+	if len(value) == 64 {
+		decoded, err := hex.DecodeString(value)
+		if err == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
+	}
+
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		decoded, err := encoding.DecodeString(value)
+		if err == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
+	}
+
+	return nil, errors.New("must encode exactly 32 bytes (64 hex characters or a 32-byte base64 value)")
+}
+
+func envOr(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}

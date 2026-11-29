@@ -1,0 +1,27 @@
+services:
+  quicktty:
+    image: ${QUICKTTY_IMAGE:-ghcr.io/quicktty/quicktty:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      APP_MASTER_KEY: ${APP_MASTER_KEY:?APP_MASTER_KEY is required; generate one with openssl rand -hex 32}
+      APP_JWT_SECRET: ${APP_JWT_SECRET:-}
+      APP_LISTEN_ADDR: ":8080"
+      APP_DB_PATH: /data/webssh.db
+      APP_INIT_ADMIN_USER: ${APP_INIT_ADMIN_USER:-admin}
+      APP_INIT_ADMIN_PASS: ${APP_INIT_ADMIN_PASS:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - quicktty-data:/data
+    restart: unless-stopped
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  quicktty-data:

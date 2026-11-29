@@ -1,0 +1,16 @@
+# Keep the Docker build context small and reproducible.
+.git
+.github
+.gitignore
+.env
+.env.*
+data
+docs
+quicktty
+web/node_modules
+web/dist
+webdist
+*.log
+*.db
+*.db-shm
+*.db-wal
