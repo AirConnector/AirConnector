@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Connection, Key, Lock, User } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
+import axios from 'axios'
 import { useAuthStore } from '@/stores/auth'
 import { apiError } from '@/api/client'
 
@@ -13,6 +14,40 @@ const formRef = ref<FormInstance>()
 const loading = ref(false)
 const errorMessage = ref('')
 const form = reactive({ username: '', password: '' })
+const lockedUsername = ref('')
+const lockRemaining = ref(0)
+let lockDeadline = 0
+let countdownTimer: number | undefined
+
+interface LoginLockResponse {
+  error?: string
+  retry_after_seconds?: number
+}
+
+const isLocked = computed(
+  () => lockRemaining.value > 0 && form.username.trim() === lockedUsername.value,
+)
+const lockoutCountdown = computed(() => {
+  const minutes = Math.floor(lockRemaining.value / 60)
+  const seconds = lockRemaining.value % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+})
+
+function startLockout(seconds: number) {
+  window.clearInterval(countdownTimer)
+  lockDeadline = Date.now() + seconds * 1000
+  lockRemaining.value = seconds
+  countdownTimer = window.setInterval(() => {
+    const remaining = Math.max(0, Math.ceil((lockDeadline - Date.now()) / 1000))
+    lockRemaining.value = remaining
+    if (remaining <= 0) {
+      window.clearInterval(countdownTimer)
+      countdownTimer = undefined
+      lockedUsername.value = ''
+      errorMessage.value = ''
+    }
+  }, 250)
+}
 
 const rules: FormRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
@@ -20,22 +55,37 @@ const rules: FormRules = {
 }
 
 async function submit() {
-  if (!formRef.value) return
+  if (!formRef.value || isLocked.value) return
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
   loading.value = true
   errorMessage.value = ''
+  const attemptedUsername = form.username.trim()
   try {
-    await auth.login(form.username.trim(), form.password)
+    await auth.login(attemptedUsername, form.password)
+    window.clearInterval(countdownTimer)
     const raw = route.query.redirect
     const target = typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/hosts'
     await router.replace(target)
   } catch (error) {
-    errorMessage.value = apiError(error)
+    const response = axios.isAxiosError<LoginLockResponse>(error) ? error.response : undefined
+    if (response?.status === 429) {
+      const seconds = Math.max(1, Number(response.data?.retry_after_seconds) || 600)
+      lockedUsername.value = attemptedUsername
+      form.password = ''
+      errorMessage.value = ''
+      startLockout(seconds)
+    } else {
+      errorMessage.value = apiError(error)
+    }
   } finally {
     loading.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  window.clearInterval(countdownTimer)
+})
 </script>
 
 <template>
@@ -101,7 +151,17 @@ async function submit() {
           <p>登录以访问你的私有主机、终端会话与指令库。</p>
         </div>
 
-        <div v-if="errorMessage" class="error-banner">{{ errorMessage }}</div>
+        <div v-if="isLocked" class="lockout-banner" role="alert" aria-live="polite">
+          <span class="lockout-icon"><el-icon><Lock /></el-icon></span>
+          <div>
+            <strong>登录已暂时冷却</strong>
+            <p>
+              用户 <b>{{ lockedUsername }}</b> 连续失败 3 次，请在
+              <span class="lockout-time">{{ lockoutCountdown }}</span> 后重试。
+            </p>
+          </div>
+        </div>
+        <div v-else-if="errorMessage" class="error-banner" role="alert">{{ errorMessage }}</div>
 
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="login-form" @submit.prevent="submit">
           <el-form-item label="用户名" prop="username">
@@ -126,15 +186,26 @@ async function submit() {
               @keyup.enter="submit"
             />
           </el-form-item>
-          <el-button class="submit-btn" type="primary" size="large" :loading="loading" @click="submit">
-            进入控制台
-            <el-icon v-if="!loading" class="arrow"><ArrowRight /></el-icon>
+          <el-button
+            class="submit-btn"
+            type="primary"
+            size="large"
+            :loading="loading"
+            :disabled="isLocked"
+            @click="submit"
+          >
+            {{ isLocked ? '登录已冷却' : '进入控制台' }}
+            <el-icon v-if="!loading && !isLocked" class="arrow"><ArrowRight /></el-icon>
           </el-button>
         </el-form>
 
         <div class="form-note">
           <el-icon><Connection /></el-icon>
           <span>凭据在本地以 AES-256-GCM 加密存储，仅用于建立直连 SSH 会话。</span>
+        </div>
+        <div class="security-hint">
+          <el-icon><Lock /></el-icon>
+          <span>连续失败 3 次，账号登录将冷却 10 分钟</span>
         </div>
 
         <div class="form-bottom">
@@ -582,6 +653,78 @@ async function submit() {
   background: #fdf3f4;
   color: #b8424b;
   font-size: 12px;
+}
+
+.lockout-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 24px;
+  padding: 12px 13px;
+  border: 1px solid #efd9b8;
+  border-radius: 9px;
+  background: #fffaf1;
+  color: #866432;
+}
+
+.lockout-icon {
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: #faedda;
+  color: #b37b21;
+  font-size: 13px;
+}
+
+.lockout-banner strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #7b5b27;
+}
+
+.lockout-banner p {
+  margin: 4px 0 0;
+  color: #9a7d4f;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.lockout-banner b {
+  color: #6e5326;
+  font-weight: 650;
+}
+
+.lockout-time {
+  display: inline-block;
+  min-width: 42px;
+  margin: 0 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f5e7d1;
+  color: #9b691c;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  text-align: center;
+}
+
+.security-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  color: #a0adb9;
+  font-size: 9.5px;
+}
+
+.security-hint .el-icon {
+  font-size: 10px;
+  color: #93a4b1;
 }
 
 .login-form {

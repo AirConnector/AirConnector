@@ -20,6 +20,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 ## 功能
 
 - 多用户 JWT 鉴权，`admin` / `user` 两种角色
+- 登录防爆破：同一账号连续失败 3 次后冷却 10 分钟，登录页实时倒计时
 - 主机资产、分组与凭据严格按用户隔离
 - WebSocket SSH 终端：PTY、窗口自适应、心跳、断线重连提示
 - Linux/PuTTY 风格复制粘贴：选中即复制、右键粘贴、`Ctrl+Shift+C/V` 快捷复制粘贴
@@ -150,7 +151,7 @@ make docker-build
 ├── internal/
 │   ├── config/                 # 环境变量解析与主密钥强校验
 │   ├── crypto/                 # AES-256-GCM
-│   ├── auth/                   # JWT 签发与校验
+│   ├── auth/                   # JWT 签发与校验、内存登录限流
 │   ├── db/                     # SQLite WAL、DDL、管理员种子
 │   ├── middleware/             # JWT 鉴权、管理员拦截、安全响应头
 │   ├── model/                  # 数据模型
@@ -203,7 +204,7 @@ ghcr.io/airconnector/airconnector
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/auth/login` | 登录 |
+| `POST` | `/api/auth/login` | 登录；连续失败 3 次返回 `429` 与 `Retry-After` |
 | `GET` | `/api/auth/me` | 当前用户 |
 | `POST` | `/api/auth/change-password` | 修改自己的密码 |
 | `GET/POST` | `/api/hosts` | 主机列表 / 新增 |
@@ -235,6 +236,8 @@ WebSocket 帧约定：
 - 所有主机、SFTP、WebSocket 查询都强制附带 `user_id`；管理员也不能访问其他用户资产。
 - 指令库：个人库仅创建者可见可改；共享库全部用户可见，仅管理员可写。
 - JWT 每次请求都会回查用户状态，禁用账号立即失效；默认有效期 7 天。
+- 登录防爆破：同一用户名连续失败 3 次后进入 10 分钟冷却，期间即使密码正确也会返回 `429 Too Many Requests`，并携带 `Retry-After` 与 `retry_after_seconds`。成功登录会立即清零失败计数。
+- 冷却计数仅保存在服务进程内存，不写入 SQLite；服务重启后自动清空。不同账号之间的计数互相独立，登录页允许切换到其他账号。
 - 安全响应头包含 CSP、`X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy` 等。
 - 数据库启用 WAL、外键约束与 `busy_timeout=5000`；数据库文件权限设为 `0600`。
 - 在线编辑限制 5 MB，并检查前 512 字节中的 NUL 字节。
@@ -258,6 +261,7 @@ cd web && npm run typecheck && npm run build
 - 用户隔离：伪造 hostId / commandId 返回 404/403，管理员同样受限
 - 共享指令写权限、个人指令隔离、系统版本匹配（含 `*` 与版本前缀）
 - 禁用用户即时失效、管理员自保护、级联删除、WAL 模式
+- 登录连续失败 3 次触发 10 分钟冷却、正确密码在冷却期仍被拒绝、成功登录清零、其他用户不受影响、进程重启后冷却状态清空
 - WebSocket 二进制 PTY 输入输出、resize、ping/pong、静默 OS 探测
 - 密码与私钥（含加密私钥）认证
 - SFTP 列表、递归建目录、流式上传、路径穿越阻断、在线编辑、二进制/超限拒绝、Range 下载、递归删除

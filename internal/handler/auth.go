@@ -2,8 +2,11 @@ package handler
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -14,8 +17,9 @@ import (
 )
 
 type AuthHandler struct {
-	DB  *sql.DB
-	JWT *auth.JWTManager
+	DB      *sql.DB
+	JWT     *auth.JWTManager
+	Limiter *auth.LoginLimiter
 }
 
 type loginRequest struct {
@@ -35,6 +39,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	if locked, retryAfter := h.Limiter.Check(req.Username); locked {
+		writeLoginCooldown(c, retryAfter)
+		return
+	}
+
 	var user model.User
 	var disabled int
 	err := h.DB.QueryRow(`
@@ -42,9 +51,20 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		FROM users WHERE username = ?`, req.Username,
 	).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)) != nil {
-		writeError(c, http.StatusUnauthorized, "用户名或密码错误")
+		locked, retryAfter, remaining := h.Limiter.RecordFailure(req.Username)
+		if locked {
+			writeLoginCooldown(c, retryAfter)
+			return
+		}
+		message := "用户名或密码错误"
+		if remaining > 0 {
+			message = fmt.Sprintf("%s，还可尝试 %d 次", message, remaining)
+		}
+		writeError(c, http.StatusUnauthorized, message)
 		return
 	}
+
+	h.Limiter.Reset(req.Username)
 	if disabled != 0 {
 		writeError(c, http.StatusForbidden, "该账号已被禁用")
 		return
@@ -130,4 +150,32 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "密码已更新"})
+}
+
+func writeLoginCooldown(c *gin.Context, retryAfter time.Duration) {
+	seconds := int(retryAfter / time.Second)
+	if retryAfter > 0 && retryAfter%time.Second != 0 {
+		seconds++
+	}
+	if seconds < 1 {
+		seconds = 1
+	}
+
+	c.Header("Retry-After", strconv.Itoa(seconds))
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+		"error":               "登录尝试次数过多，请在 " + humanizeRetryAfter(seconds) + "后重试",
+		"retry_after_seconds": seconds,
+	})
+}
+
+func humanizeRetryAfter(seconds int) string {
+	if seconds < 60 {
+		return fmt.Sprintf("%d 秒", seconds)
+	}
+	minutes := seconds / 60
+	remaining := seconds % 60
+	if remaining == 0 {
+		return fmt.Sprintf("%d 分钟", minutes)
+	}
+	return fmt.Sprintf("%d 分 %d 秒", minutes, remaining)
 }

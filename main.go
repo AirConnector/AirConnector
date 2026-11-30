@@ -60,11 +60,12 @@ func main() {
 		log.Fatalf("AirConnector crypto error: %v", err)
 	}
 	jwtManager := auth.NewJWTManager(cfg.JWTSecret)
+	loginLimiter := auth.NewLoginLimiter()
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
 	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
 	defer sftpPool.Close()
 
-	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager}
+	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter}
 	userHandler := &handler.UserHandler{DB: database}
 	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
 	commandHandler := &handler.CommandHandler{DB: database}
