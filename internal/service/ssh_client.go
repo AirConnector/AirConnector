@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	appcrypto "quicktty/internal/crypto"
-	"quicktty/internal/model"
+	appcrypto "airconnector/internal/crypto"
+	"airconnector/internal/model"
 )
 
 type SSHClient struct {
@@ -116,7 +116,7 @@ func (s *SSHClient) Dial(ctx context.Context, h model.Host) (*ssh.Client, error)
 		Auth:            methods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // hosts are private per-user assets without a managed known_hosts store
 		Timeout:         12 * time.Second,
-		ClientVersion:   "SSH-2.0-QuickTTY",
+		ClientVersion:   "SSH-2.0-AirConnector",
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {

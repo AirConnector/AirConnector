@@ -8,9 +8,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 
-	"quicktty/internal/auth"
-	"quicktty/internal/middleware"
-	"quicktty/internal/model"
+	"airconnector/internal/auth"
+	"airconnector/internal/middleware"
+	"airconnector/internal/model"
 )
 
 type AuthHandler struct {

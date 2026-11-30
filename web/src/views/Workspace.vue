@@ -102,7 +102,7 @@ onMounted(async () => {
       <div v-if="!tabsStore.tabs.length && !booting" class="workspace-empty">
         <div class="empty-art">
           <div class="empty-screen">
-            <span class="line"><b>&gt;</b> quicktty connect</span>
+            <span class="line"><b>&gt;</b> AirConnector connect</span>
             <span class="line dim">waiting for host…</span>
             <span class="line cursor-line"><b>&gt;</b><i /></span>
           </div>

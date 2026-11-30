@@ -47,7 +47,7 @@ async function submit() {
         <div class="brand">
           <span class="brand-mark"><span>&gt;</span><i /></span>
           <div>
-            <strong>Quick<span>TTY</span></strong>
+            <strong>Air<span>Connector</span></strong>
             <small>WEBSSH · SFTP · SINGLE BINARY</small>
           </div>
         </div>
@@ -63,11 +63,11 @@ async function submit() {
       <div class="terminal-card">
         <div class="terminal-bar">
           <span class="lights"><i /><i /><i /></span>
-          <span class="term-title">quicktty — ~/session</span>
+          <span class="term-title">AirConnector — ~/session</span>
           <span class="term-secure"><el-icon><Lock /></el-icon> SSH</span>
         </div>
         <div class="terminal-body">
-          <div class="term-line dim">QuickTTY secure gateway / build 1.0.0</div>
+          <div class="term-line dim">AirConnector secure gateway / build 1.0.0</div>
           <div class="term-line"><span class="green">➜</span> <span class="cyan">deploy@prod-web-01</span> <span class="dim">~</span> ssh ubuntu@10.0.1.24</div>
           <div class="term-line dim">Authenticating with encrypted credentials…</div>
           <div class="term-line"><span class="green">✓</span> PTY allocated <span class="dim">·</span> xterm-256color <span class="dim">·</span> 120×36</div>
@@ -84,7 +84,7 @@ async function submit() {
       </div>
 
       <footer class="visual-foot">
-        <span>© 2026 QuickTTY</span>
+        <span>© 2026 AirConnector</span>
         <span class="mono">BUILT FOR LINUX PEOPLE</span>
       </footer>
     </section>
@@ -93,7 +93,7 @@ async function submit() {
       <div class="form-inner">
         <div class="mobile-brand">
           <span class="brand-mark"><span>&gt;</span><i /></span>
-          <strong>Quick<span>TTY</span></strong>
+          <strong>Air<span>Connector</span></strong>
         </div>
         <div class="form-heading">
           <span class="eyebrow"><i /> SECURE SIGN IN</span>

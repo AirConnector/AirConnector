@@ -7,7 +7,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"quicktty/internal/model"
+	"airconnector/internal/model"
 )
 
 const tokenLifetime = 7 * 24 * time.Hour
@@ -36,7 +36,7 @@ func (m *JWTManager) Issue(user model.User) (string, time.Time, error) {
 		Role:     user.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   fmt.Sprintf("%d", user.ID),
-			Issuer:    "quicktty",
+			Issuer:    "airconnector",
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now.Add(-time.Second)),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
@@ -56,7 +56,7 @@ func (m *JWTManager) Parse(raw string) (*Claims, error) {
 			return nil, fmt.Errorf("unexpected signing method: %s", token.Method.Alg())
 		}
 		return m.secret, nil
-	}, jwt.WithIssuer("quicktty"), jwt.WithValidMethods([]string{"HS256"}))
+	}, jwt.WithIssuer("airconnector"), jwt.WithValidMethods([]string{"HS256"}))
 	if err != nil {
 		return nil, err
 	}

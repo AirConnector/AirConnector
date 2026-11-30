@@ -174,9 +174,9 @@ function stopResize() {
   window.removeEventListener('pointerup', stopResize)
 }
 
-const savedWidth = Number(localStorage.getItem('quicktty.sidebar.width'))
+const savedWidth = Number(localStorage.getItem('airconnector.sidebar.width'))
 if (savedWidth >= 280 && savedWidth <= 430) width.value = savedWidth
-watch(width, (value) => localStorage.setItem('quicktty.sidebar.width', String(value)))
+watch(width, (value) => localStorage.setItem('airconnector.sidebar.width', String(value)))
 
 onMounted(() => {
   void load()

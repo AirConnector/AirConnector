@@ -1,8 +1,8 @@
-# QuickTTY
+# AirConnector
 
-[![Docker build](https://github.com/QuickTTY/QuickTTY/actions/workflows/docker.yml/badge.svg)](https://github.com/QuickTTY/QuickTTY/actions/workflows/docker.yml)
+[![Docker build](https://github.com/AirConnector/AirConnector/actions/workflows/docker.yml/badge.svg)](https://github.com/AirConnector/AirConnector/actions/workflows/docker.yml)
 
-QuickTTY 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理工具。浏览器直接连接 QuickTTY，QuickTTY 再以 SSH/SFTP 直连目标 Linux 主机，不依赖任何外部中间件。
+AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理工具。浏览器直接连接 AirConnector，AirConnector 再以 SSH/SFTP 直连目标 Linux 主机，不依赖任何外部中间件。
 
 - **后端**：Go 1.22+ · Gin · coder/websocket · x/crypto/ssh · pkg/sftp · modernc.org/sqlite
 - **前端**：Vue 3 · TypeScript · Vite · Element Plus · xterm.js · CodeMirror 6
@@ -11,7 +11,7 @@ QuickTTY 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理工具
 
 ## 界面预览
 
-![QuickTTY 登录](docs/screenshots/login.png)
+![AirConnector 登录](docs/screenshots/login.png)
 
 ![终端工作区与快捷指令](docs/screenshots/workspace.png)
 
@@ -45,7 +45,7 @@ npm run build
 cd ..
 
 # 2. 编译单二进制
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o quicktty .
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o airconnector .
 ```
 
 也可以直接使用 Makefile：
@@ -60,13 +60,13 @@ make test     # Go 测试 + 前端类型检查
 
 ```bash
 export APP_MASTER_KEY="$(openssl rand -hex 32)"
-./quicktty
+./airconnector
 ```
 
 首次启动会创建管理员。如果未设置 `APP_INIT_ADMIN_PASS`，随机密码会打印到 stdout，仅显示一次：
 
 ```text
-  QuickTTY initial administrator created
+  AirConnector initial administrator created
   Username: admin
   Password: xxxxxxxxxxxxxxxx
 ```
@@ -80,7 +80,7 @@ GitHub Actions 会自动构建并推送多架构镜像到 GitHub Container Regis
 - `linux/amd64`
 - `linux/arm64`
 
-镜像地址：`ghcr.io/quicktty/quicktty:latest`
+镜像地址：`ghcr.io/airconnector/airconnector:latest`
 
 Docker 会根据宿主机架构自动选择对应镜像。
 
@@ -91,17 +91,17 @@ Docker 会根据宿主机架构自动选择对应镜像。
 ```bash
 export APP_MASTER_KEY="$(openssl rand -hex 32)"
 
-docker run -d --name quicktty \
+docker run -d --name airconnector \
   --restart unless-stopped \
   -p 8080:8080 \
   -e APP_MASTER_KEY="$APP_MASTER_KEY" \
-  -v quicktty-data:/data \
-  ghcr.io/quicktty/quicktty:latest
+  -v airconnector-data:/data \
+  ghcr.io/airconnector/airconnector:latest
 
-docker logs quicktty
+docker logs airconnector
 ```
 
-首次启动时，随机管理员密码会出现在容器日志中。数据持久化在 `quicktty-data` 卷的 `/data/webssh.db`。
+首次启动时，随机管理员密码会出现在容器日志中。数据持久化在 `airconnector-data` 卷的 `/data/webssh.db`。
 
 如 GHCR 包未设为公开，需要先登录：
 
@@ -116,7 +116,7 @@ cp .env.example .env
 # 编辑 .env，填入 APP_MASTER_KEY
 docker compose pull
 docker compose up -d
-docker compose logs -f quicktty
+docker compose logs -f airconnector
 ```
 
 也可以直接在本机构建：
@@ -127,7 +127,7 @@ docker compose up -d --build
 make docker-build
 ```
 
-容器使用非 root 用户 `quicktty` 运行，仅暴露 8080，`/data` 挂载为持久卷。若使用 bind mount，请确保目录对 UID/GID `10001` 可写。
+容器使用非 root 用户 `airconnector` 运行，仅暴露 8080，`/data` 挂载为持久卷。若使用 bind mount，请确保目录对 UID/GID `10001` 可写。
 
 > 剪贴板读取 API 仅在 HTTPS 或 localhost 安全上下文中可用。局域网 HTTP 访问时，选中即复制会自动降级到 `execCommand('copy')`；右键粘贴会提示改用 `Shift+Insert` 或 `Ctrl+Shift+V`。生产环境建议通过反向代理启用 HTTPS。
 
@@ -185,7 +185,7 @@ make docker-build
 工作流使用 QEMU + Docker Buildx 构建 `linux/amd64` 与 `linux/arm64`，并推送到：
 
 ```text
-ghcr.io/quicktty/quicktty
+ghcr.io/airconnector/airconnector
 ```
 
 镜像标签：

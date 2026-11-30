@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/ssh"
 
-	"quicktty/internal/service"
+	"airconnector/internal/service"
 )
 
 type WSSSHHandler struct {

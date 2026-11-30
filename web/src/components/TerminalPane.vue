@@ -56,7 +56,7 @@ const showOverlay = computed(() => status.value === 'error' || status.value === 
 const endpoint = computed(() => displayHost(props.host.host, props.host.port))
 
 function writeSystemMessage(message: string, color = '33') {
-  terminal?.write(`\r\n\x1b[${color}m[QuickTTY] ${message}\x1b[0m\r\n`)
+  terminal?.write(`\r\n\x1b[${color}m[AirConnector] ${message}\x1b[0m\r\n`)
 }
 
 function setStatus(next: ConnectionStatus, message = '') {
@@ -312,7 +312,7 @@ function createTerminal() {
   terminal.onResize(() => sendResize())
 
   terminal.write(
-    '\x1b[38;2;46;211;182m╭─ QuickTTY secure gateway\x1b[0m\r\n' +
+    '\x1b[38;2;46;211;182m╭─ AirConnector secure gateway\x1b[0m\r\n' +
       `\x1b[38;2;88;115;134m│\x1b[0m 正在连接 \x1b[38;2;200;225;236m${props.host.username}@${endpoint.value}\x1b[0m\r\n` +
       '\x1b[38;2;88;115;134m╰─ 正在分配 PTY 与认证凭据…\x1b[0m\r\n\r\n',
   )

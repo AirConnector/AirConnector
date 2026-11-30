@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"quicktty/internal/model"
+	"airconnector/internal/model"
 )
 
 func TestIssueAndParse(t *testing.T) {

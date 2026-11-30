@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"quicktty/internal/model"
+	"airconnector/internal/model"
 )
 
 type CommandHandler struct {

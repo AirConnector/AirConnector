@@ -16,8 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"quicktty/internal/model"
-	"quicktty/internal/service"
+	"airconnector/internal/model"
+	"airconnector/internal/service"
 )
 
 const maxEditableFileSize = 5 * 1024 * 1024

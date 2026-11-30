@@ -8,8 +8,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"quicktty/internal/middleware"
-	"quicktty/internal/model"
+	"airconnector/internal/middleware"
+	"airconnector/internal/model"
 )
 
 func writeError(c *gin.Context, status int, message string) {

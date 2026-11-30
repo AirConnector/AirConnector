@@ -57,7 +57,7 @@ const entries = ref<SFTPEntry[]>([])
 const loading = ref(false)
 const loaded = ref(false)
 const errorMessage = ref('')
-const showHidden = ref(localStorage.getItem('quicktty.sftp.hidden') === '1')
+const showHidden = ref(localStorage.getItem('airconnector.sftp.hidden') === '1')
 const sortBy = ref<'name' | 'size' | 'mod_time'>('name')
 const sortOrder = ref<'asc' | 'desc'>('asc')
 const dragActive = ref(false)
@@ -102,7 +102,7 @@ watch(
 )
 
 watch(showHidden, (value) => {
-  localStorage.setItem('quicktty.sftp.hidden', value ? '1' : '0')
+  localStorage.setItem('airconnector.sftp.hidden', value ? '1' : '0')
   if (loaded.value) void load(currentPath.value)
 })
 

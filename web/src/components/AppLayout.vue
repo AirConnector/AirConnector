@@ -33,7 +33,7 @@ const navItems = computed<NavItem[]>(() => {
   return items
 })
 
-const pageTitle = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : 'QuickTTY'))
+const pageTitle = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : 'AirConnector'))
 const pageSubtitle = computed(() => (typeof route.meta.subtitle === 'string' ? route.meta.subtitle : ''))
 const isWorkspace = computed(() => Boolean(route.meta.workspace))
 const initial = computed(() => auth.user?.username?.slice(0, 1).toUpperCase() || 'Q')
@@ -68,7 +68,7 @@ function handleAccount(command: string) {
         <RouterLink to="/hosts" class="brand">
           <span class="brand-mark"><span class="prompt">&gt;</span><span class="cursor" /></span>
           <span class="brand-type">
-            <strong>Quick<span>TTY</span></strong>
+            <strong>Air<span>Connector</span></strong>
             <small>WEBSSH CONTROL</small>
           </span>
         </RouterLink>
@@ -108,7 +108,7 @@ function handleAccount(command: string) {
       </div>
 
       <div class="sidebar-footer">
-        <span>QuickTTY</span>
+        <span>AirConnector</span>
         <span>v1.0</span>
       </div>
     </aside>

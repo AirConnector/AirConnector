@@ -72,7 +72,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = typeof to.meta.title === 'string' ? to.meta.title : ''
-  document.title = title ? `${title} · QuickTTY` : 'QuickTTY · WebSSH & SFTP'
+  document.title = title ? `${title} · AirConnector` : 'AirConnector · WebSSH & SFTP'
 })
 
 export default router

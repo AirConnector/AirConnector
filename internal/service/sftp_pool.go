@@ -10,7 +10,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	"quicktty/internal/model"
+	"airconnector/internal/model"
 )
 
 type sftpEntry struct {

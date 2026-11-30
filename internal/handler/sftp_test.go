@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"quicktty/internal/model"
+	"airconnector/internal/model"
 )
 
 func TestSanitizeRelativePath(t *testing.T) {

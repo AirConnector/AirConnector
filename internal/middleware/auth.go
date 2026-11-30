@@ -7,8 +7,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"quicktty/internal/auth"
-	"quicktty/internal/model"
+	"airconnector/internal/auth"
+	"airconnector/internal/model"
 )
 
 const (

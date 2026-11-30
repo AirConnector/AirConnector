@@ -1,7 +1,7 @@
 import axios, { type AxiosError } from 'axios'
 
-export const TOKEN_KEY = 'quicktty.token'
-export const USER_KEY = 'quicktty.user'
+export const TOKEN_KEY = 'airconnector.token'
+export const USER_KEY = 'airconnector.user'
 
 export function getToken(): string {
   return localStorage.getItem(TOKEN_KEY) || ''

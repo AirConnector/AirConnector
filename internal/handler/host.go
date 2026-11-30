@@ -8,9 +8,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	appcrypto "quicktty/internal/crypto"
-	"quicktty/internal/model"
-	"quicktty/internal/service"
+	appcrypto "airconnector/internal/crypto"
+	"airconnector/internal/model"
+	"airconnector/internal/service"
 )
 
 type HostHandler struct {

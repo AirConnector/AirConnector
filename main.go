@@ -18,13 +18,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"quicktty/internal/auth"
-	"quicktty/internal/config"
-	appcrypto "quicktty/internal/crypto"
-	"quicktty/internal/db"
-	"quicktty/internal/handler"
-	"quicktty/internal/middleware"
-	"quicktty/internal/service"
+	"airconnector/internal/auth"
+	"airconnector/internal/config"
+	appcrypto "airconnector/internal/crypto"
+	"airconnector/internal/db"
+	"airconnector/internal/handler"
+	"airconnector/internal/middleware"
+	"airconnector/internal/service"
 )
 
 //go:embed all:webdist
@@ -33,22 +33,22 @@ var embeddedWeb embed.FS
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("QuickTTY configuration error: %v", err)
+		log.Fatalf("AirConnector configuration error: %v", err)
 	}
 
 	database, err := db.Open(cfg.DBPath)
 	if err != nil {
-		log.Fatalf("QuickTTY database error: %v", err)
+		log.Fatalf("AirConnector database error: %v", err)
 	}
 	defer database.Close()
 
 	generatedPassword, seeded, err := db.SeedAdmin(database, cfg.InitAdminUser, cfg.InitAdminPass)
 	if err != nil {
-		log.Fatalf("QuickTTY initial administrator error: %v", err)
+		log.Fatalf("AirConnector initial administrator error: %v", err)
 	}
 	if seeded {
 		if generatedPassword != "" {
-			fmt.Printf("\n  QuickTTY initial administrator created\n  Username: %s\n  Password: %s\n  Change this password after signing in.\n\n",
+			fmt.Printf("\n  AirConnector initial administrator created\n  Username: %s\n  Password: %s\n  Change this password after signing in.\n\n",
 				cfg.InitAdminUser, generatedPassword)
 		} else {
 			log.Printf("initial administrator %q created from APP_INIT_ADMIN_PASS", cfg.InitAdminUser)
@@ -57,7 +57,7 @@ func main() {
 
 	cipher, err := appcrypto.NewAESGCM(cfg.MasterKey)
 	if err != nil {
-		log.Fatalf("QuickTTY crypto error: %v", err)
+		log.Fatalf("AirConnector crypto error: %v", err)
 	}
 	jwtManager := auth.NewJWTManager(cfg.JWTSecret)
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
@@ -76,7 +76,7 @@ func main() {
 		&middleware.Auth{DB: database, JWT: jwtManager},
 	)
 	if err != nil {
-		log.Fatalf("QuickTTY route error: %v", err)
+		log.Fatalf("AirConnector route error: %v", err)
 	}
 
 	server := &http.Server{
@@ -91,18 +91,18 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("QuickTTY listening on %s (database: %s)", cfg.ListenAddr, cfg.DBPath)
+		log.Printf("AirConnector listening on %s (database: %s)", cfg.ListenAddr, cfg.DBPath)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("QuickTTY HTTP error: %v", err)
+			log.Fatalf("AirConnector HTTP error: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("QuickTTY shutting down...")
+	log.Println("AirConnector shutting down...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Printf("QuickTTY shutdown error: %v", err)
+		log.Printf("AirConnector shutdown error: %v", err)
 	}
 }
 
@@ -134,7 +134,7 @@ func buildRouter(
 
 	api := router.Group("/api")
 	api.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "name": "QuickTTY"})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "name": "AirConnector"})
 	})
 	api.POST("/auth/login", authHandler.Login)
 

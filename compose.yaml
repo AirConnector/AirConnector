@@ -1,6 +1,6 @@
 services:
-  quicktty:
-    image: ${QUICKTTY_IMAGE:-ghcr.io/quicktty/quicktty:latest}
+  airconnector:
+    image: ${AIRCONNECTOR_IMAGE:-ghcr.io/airconnector/airconnector:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -15,7 +15,7 @@ services:
       APP_INIT_ADMIN_PASS: ${APP_INIT_ADMIN_PASS:-}
       TZ: ${TZ:-UTC}
     volumes:
-      - quicktty-data:/data
+      - airconnector-data:/data
     restart: unless-stopped
     stop_grace_period: 15s
     security_opt:
@@ -24,4 +24,4 @@ services:
       - ALL
 
 volumes:
-  quicktty-data:
+  airconnector-data:

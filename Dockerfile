@@ -36,24 +36,24 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-       go build -trimpath -ldflags="-s -w" -o /out/quicktty .
+       go build -trimpath -ldflags="-s -w" -o /out/airconnector .
 
 # -----------------------------------------------------------------------------
 # Runtime: a small, non-root image with persistent SQLite storage.
 # -----------------------------------------------------------------------------
 FROM alpine:3.21
 
-LABEL org.opencontainers.image.title="QuickTTY" \
+LABEL org.opencontainers.image.title="AirConnector" \
       org.opencontainers.image.description="Lightweight WebSSH and SFTP manager" \
-      org.opencontainers.image.source="https://github.com/QuickTTY/QuickTTY"
+      org.opencontainers.image.source="https://github.com/AirConnector/AirConnector"
 
 RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S -g 10001 quicktty \
-    && adduser -S -D -H -u 10001 -G quicktty quicktty \
+    && addgroup -S -g 10001 airconnector \
+    && adduser -S -D -H -u 10001 -G airconnector airconnector \
     && mkdir -p /data \
-    && chown -R quicktty:quicktty /data
+    && chown -R airconnector:airconnector /data
 
-COPY --from=go-builder /out/quicktty /usr/local/bin/quicktty
+COPY --from=go-builder /out/airconnector /usr/local/bin/airconnector
 
 WORKDIR /app
 ENV APP_LISTEN_ADDR=:8080 \
@@ -63,10 +63,10 @@ ENV APP_LISTEN_ADDR=:8080 \
 EXPOSE 8080
 VOLUME ["/data"]
 
-USER quicktty
+USER airconnector
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
 
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/local/bin/quicktty"]
+ENTRYPOINT ["/usr/local/bin/airconnector"]

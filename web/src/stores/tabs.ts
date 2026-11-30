@@ -13,7 +13,7 @@ export interface WorkspaceTab {
   prettyName: string
 }
 
-const STORAGE_KEY = 'quicktty.tabs.v1'
+const STORAGE_KEY = 'airconnector.tabs.v1'
 
 interface PersistedState {
   tabs: WorkspaceTab[]

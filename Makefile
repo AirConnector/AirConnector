@@ -2,7 +2,7 @@ SHELL := /bin/bash
 
 GO ?= go
 NPM ?= npm
-BINARY ?= quicktty
+BINARY ?= airconnector
 
 .PHONY: deps web build test vet clean dev docker-build
 

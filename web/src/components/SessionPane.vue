@@ -17,7 +17,7 @@ const tabsStore = useTabsStore()
 const terminalRef = ref<InstanceType<typeof TerminalPane>>()
 const sftpRef = ref<InstanceType<typeof SftpPane>>()
 const mode = ref(props.tab.mode)
-const storedSidebarState = localStorage.getItem('quicktty.sidebar.collapsed')
+const storedSidebarState = localStorage.getItem('airconnector.sidebar.collapsed')
 const sidebarCollapsed = ref(storedSidebarState === '1' || (storedSidebarState === null && window.innerWidth <= 900))
 const connectionStatus = ref<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
 const osName = ref(props.tab.osName || props.tab.host.os_name || '')
@@ -58,7 +58,7 @@ watch(
 )
 
 watch(sidebarCollapsed, (value) => {
-  localStorage.setItem('quicktty.sidebar.collapsed', value ? '1' : '0')
+  localStorage.setItem('airconnector.sidebar.collapsed', value ? '1' : '0')
   window.setTimeout(() => terminalRef.value?.fit(), 220)
 })
 

@@ -1,4 +1,4 @@
-module quicktty
+module airconnector
 
 go 1.22
 

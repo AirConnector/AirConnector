@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v4
 
       # GHCR image names must be lowercase even when the repository owner has
-      # uppercase characters (QuickTTY/QuickTTY -> quicktty/quicktty).
+      # uppercase characters (AirConnector/AirConnector -> airconnector/airconnector).
       - name: Resolve image name
         id: image
         shell: bash
@@ -66,10 +66,10 @@ jobs:
             type=sha,prefix=sha-,format=short
             type=raw,value=latest,enable={{is_default_branch}}
           labels: |
-            org.opencontainers.image.title=QuickTTY
+            org.opencontainers.image.title=AirConnector
             org.opencontainers.image.description=Lightweight single-binary WebSSH and SFTP manager
-            org.opencontainers.image.url=https://github.com/QuickTTY/QuickTTY
-            org.opencontainers.image.documentation=https://github.com/QuickTTY/QuickTTY/blob/main/README.md
+            org.opencontainers.image.url=https://github.com/AirConnector/AirConnector
+            org.opencontainers.image.documentation=https://github.com/AirConnector/AirConnector/blob/main/README.md
 
       - name: Build and push
         id: build
@@ -90,7 +90,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### QuickTTY Docker image"
+            echo "### AirConnector Docker image"
             echo ""
             echo "Platforms: \`linux/amd64\`, \`linux/arm64\`"
             echo ""

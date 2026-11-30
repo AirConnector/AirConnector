@@ -6,7 +6,7 @@
 .env.*
 data
 docs
-quicktty
+airconnector
 web/node_modules
 web/dist
 webdist
