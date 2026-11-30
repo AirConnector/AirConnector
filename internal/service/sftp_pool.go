@@ -50,7 +50,20 @@ func poolKey(userID, hostID int64) string {
 	return fmt.Sprintf("%d:%d", userID, hostID)
 }
 
+// Get checks out an SFTP client. The release function must be called when the
+// operation completes.
 func (p *SFTPPool) Get(ctx context.Context, userID int64, host model.Host) (*sftp.Client, func(), error) {
+	client, _, release, err := p.checkout(ctx, userID, host)
+	return client, release, err
+}
+
+// GetSSH checks out both the SFTP client and its underlying SSH client. This is
+// used for commands such as tar/chmod that need an SSH exec channel.
+func (p *SFTPPool) GetSSH(ctx context.Context, userID int64, host model.Host) (*sftp.Client, *ssh.Client, func(), error) {
+	return p.checkout(ctx, userID, host)
+}
+
+func (p *SFTPPool) checkout(ctx context.Context, userID int64, host model.Host) (*sftp.Client, *ssh.Client, func(), error) {
 	key := poolKey(userID, host.ID)
 
 	p.mu.Lock()
@@ -90,13 +103,13 @@ func (p *SFTPPool) Get(ctx context.Context, userID int64, host model.Host) (*sft
 				delete(p.entries, key)
 			}
 			p.mu.Unlock()
-			return nil, nil, fmt.Errorf("建立 SFTP 会话失败: %w", err)
+			return nil, nil, nil, fmt.Errorf("建立 SFTP 会话失败: %w", err)
 		}
 	} else {
 		select {
 		case <-entry.ready:
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
 	}
 
@@ -104,15 +117,16 @@ func (p *SFTPPool) Get(ctx context.Context, userID int64, host model.Host) (*sft
 	if entry.initErr != nil {
 		err := entry.initErr
 		entry.mu.Unlock()
-		return nil, nil, fmt.Errorf("建立 SFTP 会话失败: %w", err)
+		return nil, nil, nil, fmt.Errorf("建立 SFTP 会话失败: %w", err)
 	}
-	if entry.client == nil {
+	if entry.client == nil || entry.ssh == nil {
 		entry.mu.Unlock()
-		return nil, nil, errors.New("SFTP 会话不可用")
+		return nil, nil, nil, errors.New("SFTP 会话不可用")
 	}
 	entry.active++
 	entry.lastUsed = time.Now()
 	client := entry.client
+	sshClient := entry.ssh
 	entry.mu.Unlock()
 
 	var releaseOnce sync.Once
@@ -124,7 +138,7 @@ func (p *SFTPPool) Get(ctx context.Context, userID int64, host model.Host) (*sft
 			entry.mu.Unlock()
 		})
 	}
-	return client, release, nil
+	return client, sshClient, release, nil
 }
 
 func (p *SFTPPool) Invalidate(userID, hostID int64) {

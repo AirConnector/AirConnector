@@ -1,12 +1,37 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { Collection, Files, Monitor, RefreshRight } from '@element-plus/icons-vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import {
+  Collection,
+  Files,
+  FullScreen,
+  Grid,
+  Monitor,
+  Operation,
+  Promotion,
+  RefreshRight,
+  Setting,
+} from '@element-plus/icons-vue'
 import { useTabsStore, type WorkspaceTab } from '@/stores/tabs'
+import { hostsApi } from '@/api/hosts'
 import { displayHost } from '@/utils/format'
 import CommandSidebar from './CommandSidebar.vue'
 import TerminalPane from './TerminalPane.vue'
 import SftpPane from './SftpPane.vue'
-import type { OSInfo } from '@/types'
+import TerminalAppearanceDialog from './TerminalAppearanceDialog.vue'
+import type { Host, OSInfo } from '@/types'
+
+type PaneID = 'a' | 'b'
+type LayoutMode = 'single' | 'horizontal' | 'vertical'
+type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
+
+interface PaneState {
+  id: PaneID
+  host: Host
+  status: ConnectionStatus
+  osName: string
+  osVersion: string
+  prettyName: string
+}
 
 const props = defineProps<{
   tab: WorkspaceTab
@@ -14,20 +39,55 @@ const props = defineProps<{
 }>()
 
 const tabsStore = useTabsStore()
-const terminalRef = ref<InstanceType<typeof TerminalPane>>()
+const terminalARef = ref<InstanceType<typeof TerminalPane>>()
+const terminalBRef = ref<InstanceType<typeof TerminalPane>>()
 const sftpRef = ref<InstanceType<typeof SftpPane>>()
 const mode = ref(props.tab.mode)
+const layout = ref<LayoutMode>('single')
+const focusedPane = ref<PaneID>('a')
+const broadcast = ref(false)
+const appearanceOpen = ref(false)
+const allHosts = ref<Host[]>([])
 const storedSidebarState = localStorage.getItem('airconnector.sidebar.collapsed')
 const sidebarCollapsed = ref(storedSidebarState === '1' || (storedSidebarState === null && window.innerWidth <= 900))
-const connectionStatus = ref<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
-const osName = ref(props.tab.osName || props.tab.host.os_name || '')
-const osVersion = ref(props.tab.osVersion || props.tab.host.os_version || '')
-const prettyName = ref(props.tab.prettyName || '')
 
+function initialPane(id: PaneID, host: Host): PaneState {
+  return {
+    id,
+    host,
+    status: 'connecting',
+    osName: host.os_name || '',
+    osVersion: host.os_version || '',
+    prettyName: '',
+  }
+}
+
+const secondaryHost = tabsStore.tabs.find((tab) => tab.key !== props.tab.key)?.host || props.tab.host
+const panes = reactive<Record<PaneID, PaneState>>({
+  a: initialPane('a', props.tab.host),
+  b: initialPane('b', secondaryHost),
+})
+
+const isSplit = computed(() => layout.value !== 'single')
+const activePane = computed(() => panes[focusedPane.value])
+const activeHost = computed(() => activePane.value.host)
 const terminalVisible = computed(() => props.active && mode.value === 'terminal')
 const sftpVisible = computed(() => props.active && mode.value === 'sftp')
 const sidebarVisible = computed(() => mode.value === 'terminal')
-const endpoint = computed(() => displayHost(props.tab.host.host, props.tab.host.port))
+const endpoint = computed(() => displayHost(activeHost.value.host, activeHost.value.port))
+const connectionStatus = computed(() => activePane.value.status)
+const osName = computed(() => activePane.value.osName)
+const osVersion = computed(() => activePane.value.osVersion)
+const prettyName = computed(() => activePane.value.prettyName)
+
+const hostOptions = computed(() => {
+  const map = new Map<number, Host>()
+  for (const tab of tabsStore.tabs) map.set(tab.host.id, tab.host)
+  for (const host of allHosts.value) map.set(host.id, host)
+  map.set(panes.a.host.id, panes.a.host)
+  map.set(panes.b.host.id, panes.b.host)
+  return Array.from(map.values()).sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
+})
 
 const connectionLabel = computed(() => {
   switch (connectionStatus.value) {
@@ -42,6 +102,8 @@ const connectionLabel = computed(() => {
   }
 })
 
+const visiblePaneIDs = computed<PaneID[]>(() => (isSplit.value ? ['a', 'b'] : ['a']))
+
 watch(
   () => props.tab.mode,
   (value) => {
@@ -52,15 +114,54 @@ watch(
 watch(
   () => [props.tab.osName, props.tab.osVersion],
   ([name, version]) => {
-    if (name) osName.value = name
-    if (version) osVersion.value = version
+    if (panes.a.host.id !== props.tab.host.id) return
+    if (name) panes.a.osName = name
+    if (version) panes.a.osVersion = version
   },
 )
 
 watch(sidebarCollapsed, (value) => {
   localStorage.setItem('airconnector.sidebar.collapsed', value ? '1' : '0')
-  window.setTimeout(() => terminalRef.value?.fit(), 220)
+  window.setTimeout(fitVisibleTerminals, 220)
 })
+
+watch(layout, () => {
+  if (!isSplit.value) {
+    broadcast.value = false
+    focusedPane.value = 'a'
+  }
+  nextTick(() => window.setTimeout(fitVisibleTerminals, 40))
+})
+
+onMounted(() => {
+  void loadHosts()
+})
+
+async function loadHosts() {
+  try {
+    allHosts.value = await hostsApi.list()
+    if (panes.b.host.id === panes.a.host.id) {
+      const alternative = allHosts.value.find((host) => host.id !== panes.a.host.id)
+      if (alternative) {
+        panes.b.host = alternative
+        panes.b.status = 'connecting'
+        panes.b.osName = alternative.os_name || ''
+        panes.b.osVersion = alternative.os_version || ''
+        panes.b.prettyName = ''
+      }
+    }
+  } catch {
+    // The open tabs remain valid fallback options when host listing fails.
+  }
+}
+
+function terminalFor(id: PaneID) {
+  return id === 'a' ? terminalARef.value : terminalBRef.value
+}
+
+function fitVisibleTerminals() {
+  for (const id of visiblePaneIDs.value) terminalFor(id)?.fit()
+}
 
 async function setMode(next: 'terminal' | 'sftp') {
   if (mode.value === next) return
@@ -68,33 +169,109 @@ async function setMode(next: 'terminal' | 'sftp') {
   tabsStore.setMode(props.tab.key, next)
   await nextTick()
   if (next === 'terminal') {
-    setTimeout(() => terminalRef.value?.fit(), 30)
+    setTimeout(fitVisibleTerminals, 30)
   } else {
     setTimeout(() => sftpRef.value?.refresh(), 30)
   }
 }
 
-function handleOSInfo(info: OSInfo) {
-  osName.value = info.os_name
-  osVersion.value = info.os_version
-  prettyName.value = info.pretty_name
-  tabsStore.updateOS(props.tab.key, info.os_name, info.os_version, info.pretty_name)
-  tabsStore.updateHost(props.tab.key, {
-    ...props.tab.host,
+function setLayout(next: LayoutMode) {
+  layout.value = next
+  if (next !== 'single') focusedPane.value = 'a'
+}
+
+function setFocusedPane(id: PaneID) {
+  if (!isSplit.value) {
+    focusedPane.value = 'a'
+    return
+  }
+  focusedPane.value = id
+}
+
+function handleStatus(id: PaneID, value: ConnectionStatus) {
+  panes[id].status = value
+}
+
+function handleOSInfo(id: PaneID, info: OSInfo) {
+  const pane = panes[id]
+  pane.osName = info.os_name
+  pane.osVersion = info.os_version
+  pane.prettyName = info.pretty_name
+  const matchingTab = tabsStore.tabs.find((tab) => tab.host.id === pane.host.id)
+  if (!matchingTab) return
+  tabsStore.updateOS(matchingTab.key, info.os_name, info.os_version, info.pretty_name)
+  tabsStore.updateHost(matchingTab.key, {
+    ...matchingTab.host,
     os_name: info.os_name,
     os_version: info.os_version,
   })
 }
 
-function executeCommand(content: string) {
-  if (mode.value !== 'terminal') void setMode('terminal')
-  terminalRef.value?.sendCommand(content)
+function selectPaneHost(id: PaneID, hostId: number) {
+  const host = hostOptions.value.find((item) => item.id === hostId)
+  if (!host || panes[id].host.id === host.id) return
+  panes[id].host = host
+  panes[id].status = 'connecting'
+  panes[id].osName = host.os_name || ''
+  panes[id].osVersion = host.os_version || ''
+  panes[id].prettyName = ''
+  focusedPane.value = id
+  nextTick(() => window.setTimeout(() => terminalFor(id)?.fit(), 50))
+}
+
+function toggleBroadcast() {
+  if (!isSplit.value) return
+  broadcast.value = !broadcast.value
+  if (broadcast.value) terminalFor(focusedPane.value)?.focus()
+}
+
+function broadcastInput(data: string) {
+  if (!broadcast.value || !isSplit.value) return
+  for (const id of visiblePaneIDs.value) terminalFor(id)?.sendRaw(data)
+}
+
+async function executeCommand(content: string) {
+  if (mode.value !== 'terminal') await setMode('terminal')
+  const command = content.trimEnd() + '\r'
+  await nextTick()
+  if (broadcast.value && isSplit.value) {
+    for (const id of visiblePaneIDs.value) terminalFor(id)?.sendRaw(command)
+  } else {
+    terminalFor(focusedPane.value)?.sendRaw(command)
+  }
+  terminalFor(focusedPane.value)?.focus()
 }
 
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
 }
+
+function refreshTerminal() {
+  if (mode.value === 'sftp') {
+    sftpRef.value?.refresh()
+    return
+  }
+  terminalFor(focusedPane.value)?.reconnect()
+}
+
+function quoteShell(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function openTerminalAt(path: string) {
+  void setMode('terminal').then(async () => {
+    await nextTick()
+    const target = isSplit.value
+      ? panes[focusedPane.value].host.id === activeHost.value.id
+        ? focusedPane.value
+        : visiblePaneIDs.value.find((id) => panes[id].host.id === activeHost.value.id) || focusedPane.value
+      : 'a'
+    terminalFor(target)?.sendRaw(`cd ${quoteShell(path)}\r`)
+    terminalFor(target)?.focus()
+  })
+}
 </script>
+
 
 <template>
   <section class="session-pane" :class="{ active }">
@@ -110,17 +287,45 @@ function toggleSidebar() {
         </button>
       </div>
 
+      <div v-if="mode === 'terminal'" class="layout-switch">
+        <el-tooltip content="单屏" placement="bottom" :show-after="300">
+          <button type="button" :class="{ active: layout === 'single' }" @click="setLayout('single')">
+            <el-icon><FullScreen /></el-icon>
+          </button>
+        </el-tooltip>
+        <el-tooltip content="左右分屏" placement="bottom" :show-after="300">
+          <button type="button" :class="{ active: layout === 'horizontal' }" @click="setLayout('horizontal')">
+            <el-icon><Grid /></el-icon>
+          </button>
+        </el-tooltip>
+        <el-tooltip content="上下分屏" placement="bottom" :show-after="300">
+          <button type="button" :class="{ active: layout === 'vertical' }" @click="setLayout('vertical')">
+            <el-icon><Operation /></el-icon>
+          </button>
+        </el-tooltip>
+      </div>
+
       <div class="session-identity">
         <span class="connection-state" :class="connectionStatus">
           <i />
           {{ connectionLabel }}
         </span>
         <span class="identity-divider" />
-        <span class="identity-host">{{ tab.host.name }}</span>
-        <span class="identity-endpoint mono">{{ tab.host.username }}@{{ endpoint }}</span>
+        <span class="identity-host">{{ activeHost.name }}</span>
+        <span class="identity-endpoint mono">{{ activeHost.username }}@{{ endpoint }}</span>
       </div>
 
       <div class="session-actions">
+        <button
+          v-if="mode === 'terminal' && isSplit"
+          type="button"
+          class="broadcast-button"
+          :class="{ active: broadcast }"
+          @click="toggleBroadcast"
+        >
+          <el-icon><Promotion /></el-icon>
+          <span>广播{{ broadcast ? '中' : '' }}</span>
+        </button>
         <span v-if="osName" class="detected-os">
           <span class="os-dot" />
           {{ osName }} {{ osVersion }}
@@ -128,6 +333,11 @@ function toggleSidebar() {
             <span class="os-info">?</span>
           </el-tooltip>
         </span>
+        <el-tooltip content="终端外观" placement="bottom" :show-after="300">
+          <button type="button" class="tool-button" @click="appearanceOpen = true">
+            <el-icon><Setting /></el-icon>
+          </button>
+        </el-tooltip>
         <el-tooltip :content="mode === 'terminal' ? (sidebarCollapsed ? '展开指令面板' : '收起指令面板') : 'SFTP 模式'" placement="bottom">
           <button
             type="button"
@@ -140,11 +350,7 @@ function toggleSidebar() {
           </button>
         </el-tooltip>
         <el-tooltip content="刷新当前视图" placement="bottom">
-          <button
-            type="button"
-            class="tool-button"
-            @click="mode === 'terminal' ? terminalRef?.reconnect() : sftpRef?.refresh()"
-          >
+          <button type="button" class="tool-button" @click="refreshTerminal">
             <el-icon><RefreshRight /></el-icon>
           </button>
         </el-tooltip>
@@ -153,20 +359,92 @@ function toggleSidebar() {
 
     <div class="session-body">
       <div class="primary-pane">
-        <TerminalPane
-          ref="terminalRef"
-          v-show="mode === 'terminal'"
-          :host="tab.host"
-          :visible="terminalVisible"
-          @os-info="handleOSInfo"
-          @status="connectionStatus = $event"
-        />
+        <div v-show="mode === 'terminal'" class="terminal-layout" :class="layout">
+          <div
+            class="terminal-pane"
+            :class="{ focused: focusedPane === 'a', broadcasting: broadcast && isSplit }"
+            @mousedown="setFocusedPane('a')"
+          >
+            <div v-if="isSplit" class="pane-header">
+              <span class="pane-status" :class="panes.a.status"><i />{{ panes.a.status === 'connected' ? 'LIVE' : panes.a.status.toUpperCase() }}</span>
+              <el-select
+                :model-value="panes.a.host.id"
+                size="small"
+                class="pane-host-select"
+                @change="selectPaneHost('a', Number($event))"
+              >
+                <el-option
+                  v-for="host in hostOptions"
+                  :key="host.id"
+                  :label="host.name"
+                  :value="host.id"
+                >
+                  <span>{{ host.name }}</span>
+                  <span class="option-host mono">{{ host.username }}@{{ displayHost(host.host, host.port) }}</span>
+                </el-option>
+              </el-select>
+              <span v-if="panes.a.osName" class="pane-os mono">{{ panes.a.osName }} {{ panes.a.osVersion }}</span>
+            </div>
+            <TerminalPane
+              ref="terminalARef"
+              :key="`a-${panes.a.host.id}`"
+              :host="panes.a.host"
+              :visible="terminalVisible"
+              :broadcast="broadcast && isSplit"
+              @os-info="handleOSInfo('a', $event)"
+              @status="handleStatus('a', $event)"
+              @data="broadcastInput"
+              @focus="setFocusedPane('a')"
+            />
+          </div>
+
+          <div
+            v-if="isSplit"
+            class="terminal-pane"
+            :class="{ focused: focusedPane === 'b', broadcasting: broadcast }"
+            @mousedown="setFocusedPane('b')"
+          >
+            <div class="pane-header">
+              <span class="pane-status" :class="panes.b.status"><i />{{ panes.b.status === 'connected' ? 'LIVE' : panes.b.status.toUpperCase() }}</span>
+              <el-select
+                :model-value="panes.b.host.id"
+                size="small"
+                class="pane-host-select"
+                @change="selectPaneHost('b', Number($event))"
+              >
+                <el-option
+                  v-for="host in hostOptions"
+                  :key="host.id"
+                  :label="host.name"
+                  :value="host.id"
+                >
+                  <span>{{ host.name }}</span>
+                  <span class="option-host mono">{{ host.username }}@{{ displayHost(host.host, host.port) }}</span>
+                </el-option>
+              </el-select>
+              <span v-if="panes.b.osName" class="pane-os mono">{{ panes.b.osName }} {{ panes.b.osVersion }}</span>
+            </div>
+            <TerminalPane
+              ref="terminalBRef"
+              :key="`b-${panes.b.host.id}`"
+              :host="panes.b.host"
+              :visible="terminalVisible"
+              :broadcast="broadcast"
+              @os-info="handleOSInfo('b', $event)"
+              @status="handleStatus('b', $event)"
+              @data="broadcastInput"
+              @focus="setFocusedPane('b')"
+            />
+          </div>
+        </div>
+
         <SftpPane
           v-show="mode === 'sftp'"
           ref="sftpRef"
-          :host="tab.host"
+          :key="`sftp-${activeHost.id}`"
+          :host="activeHost"
           :visible="sftpVisible"
-          @open-terminal="setMode('terminal')"
+          @open-terminal="openTerminalAt"
         />
       </div>
 
@@ -180,8 +458,11 @@ function toggleSidebar() {
         @execute="executeCommand"
       />
     </div>
+
+    <TerminalAppearanceDialog v-model="appearanceOpen" />
   </section>
 </template>
+
 
 <style scoped>
 .session-pane {
@@ -320,6 +601,67 @@ function toggleSidebar() {
   gap: 6px;
 }
 
+.layout-switch {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid #e2eaf0;
+  border-radius: 7px;
+  background: #f8fafb;
+}
+
+.layout-switch button {
+  width: 25px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8294a5;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.layout-switch button:hover {
+  background: #eef5f3;
+  color: var(--teal);
+}
+
+.layout-switch button.active {
+  background: #fff;
+  color: #168c78;
+  box-shadow: 0 1px 4px rgba(18, 45, 66, 0.08);
+}
+
+.broadcast-button {
+  height: 27px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #e6ddc9;
+  border-radius: 6px;
+  background: #fdfbf6;
+  color: #927b51;
+  font-size: 8.5px;
+  cursor: pointer;
+}
+
+.broadcast-button:hover {
+  border-color: #e4c78f;
+  background: #fcf7eb;
+}
+
+.broadcast-button.active {
+  border-color: #dfb968;
+  background: #fbf1d8;
+  color: #9b6e16;
+  box-shadow: 0 0 0 3px rgba(217, 168, 71, 0.08);
+}
+
 .detected-os {
   display: inline-flex;
   align-items: center;
@@ -407,6 +749,135 @@ function toggleSidebar() {
   min-height: 0;
 }
 
+.terminal-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.terminal-layout.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.terminal-layout.horizontal {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.terminal-layout.vertical {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.terminal-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 12px;
+}
+
+.terminal-pane > :deep(.terminal-shell) {
+  flex: 1;
+  min-height: 0;
+}
+
+.pane-header {
+  height: 29px;
+  flex: 0 0 29px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px;
+  border: 1px solid #e2eaf0;
+  border-radius: 8px;
+  background: #fbfcfd;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.terminal-pane.focused .pane-header {
+  border-color: #b8ded7;
+  background: #f6fbf9;
+}
+
+.terminal-pane.broadcasting .pane-header {
+  border-color: #e5c580;
+  background: #fdf8ec;
+}
+
+.pane-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: #9aa9b6;
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  letter-spacing: 0.04em;
+}
+
+.pane-status i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #c4ced7;
+}
+
+.pane-status.connected {
+  color: #278f7c;
+}
+
+.pane-status.connected i {
+  background: #28b69b;
+  box-shadow: 0 0 0 2px rgba(40, 182, 155, 0.1);
+}
+
+.pane-status.connecting {
+  color: #a88645;
+}
+
+.pane-status.connecting i {
+  background: #d6aa58;
+}
+
+.pane-status.error {
+  color: #bd5e66;
+}
+
+.pane-status.error i {
+  background: #d86b73;
+}
+
+.pane-host-select {
+  width: 150px;
+}
+
+.pane-host-select :deep(.el-select__wrapper) {
+  min-height: 23px;
+  padding: 2px 7px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #e4ebf0 inset;
+  font-size: 9px;
+}
+
+.pane-os {
+  margin-left: auto;
+  padding-right: 4px;
+  color: #7da198;
+  font-size: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.option-host {
+  float: right;
+  margin-left: 12px;
+  color: #a4b1bc;
+  font-size: 8px;
+}
+
 @media (max-width: 760px) {
   .session-toolbar {
     gap: 8px;
@@ -431,6 +902,30 @@ function toggleSidebar() {
     overflow: hidden;
     text-overflow: ellipsis;
     display: block;
+  }
+
+  .broadcast-button span {
+    display: none;
+  }
+
+  .layout-switch button {
+    width: 22px;
+  }
+
+  .pane-os {
+    display: none;
+  }
+
+  .pane-host-select {
+    flex: 1;
+    width: auto;
+  }
+}
+
+@media (max-width: 900px) {
+  .terminal-layout.horizontal {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 </style>

@@ -25,6 +25,7 @@ func TestLoadInstallsDefaultsAndDerivesJWTSecret(t *testing.T) {
 	t.Setenv("APP_LISTEN_ADDR", "")
 	t.Setenv("APP_DB_PATH", "")
 	t.Setenv("APP_INIT_ADMIN_USER", "")
+	t.Setenv("APP_TRUSTED_PROXIES", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -32,6 +33,9 @@ func TestLoadInstallsDefaultsAndDerivesJWTSecret(t *testing.T) {
 	}
 	if cfg.ListenAddr != ":8080" || cfg.DBPath != "./data/webssh.db" || cfg.InitAdminUser != "admin" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("trusted proxies should default to empty: %+v", cfg.TrustedProxies)
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("jwt-secret"))
@@ -85,5 +89,23 @@ func TestDecodeMasterKey(t *testing.T) {
 				t.Fatalf("expected 32 bytes, got %d", len(decoded))
 			}
 		})
+	}
+}
+
+func TestTrustedProxiesParsing(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("APP_TRUSTED_PROXIES", " 127.0.0.1, 172.16.0.0/12, ,10.0.0.0/8 ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"127.0.0.1", "172.16.0.0/12", "10.0.0.0/8"}
+	if len(cfg.TrustedProxies) != len(want) {
+		t.Fatalf("got %v, want %v", cfg.TrustedProxies, want)
+	}
+	for i := range want {
+		if cfg.TrustedProxies[i] != want[i] {
+			t.Fatalf("got %v, want %v", cfg.TrustedProxies, want)
+		}
 	}
 }

@@ -5,12 +5,13 @@ import { Key, Lock, Monitor, Plus } from '@element-plus/icons-vue'
 import { hostsApi } from '@/api/hosts'
 import { apiError } from '@/api/client'
 import { osPresets, versionsFor } from '@/utils/osPresets'
-import type { Host, HostPayload } from '@/types'
+import type { Credential, Host, HostPayload } from '@/types'
 
 const props = defineProps<{
   modelValue: boolean
   host: Host | null
   groups: string[]
+  credentials: Credential[]
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 
 const formRef = ref<FormInstance>()
 const saving = ref(false)
+const selectedCredentialId = ref(0)
 const form = reactive<HostPayload>({
   name: '',
   group_name: '默认分组',
@@ -29,6 +31,7 @@ const form = reactive<HostPayload>({
   password: '',
   private_key: '',
   passphrase: '',
+  credential_id: null,
   os_name: '',
   os_version: '',
   remark: '',
@@ -37,6 +40,8 @@ const form = reactive<HostPayload>({
 const isEdit = computed(() => Boolean(props.host))
 const versionOptions = computed(() => versionsFor(form.os_name))
 const title = computed(() => (isEdit.value ? '编辑主机' : '添加主机'))
+const selectedCredential = computed(() => props.credentials.find((item) => item.id === selectedCredentialId.value) || null)
+const useVault = computed(() => selectedCredentialId.value > 0)
 
 const rules: FormRules = {
   name: [{ required: true, message: '请填写主机别名', trigger: 'blur' }],
@@ -46,7 +51,7 @@ const rules: FormRules = {
   password: [
     {
       validator: (_rule, value, callback) => {
-        if (form.auth_type === 'password' && !value && !props.host?.has_password) {
+        if (!useVault.value && form.auth_type === 'password' && !value && !props.host?.has_password) {
           callback(new Error('密码认证需要填写密码'))
         } else callback()
       },
@@ -56,7 +61,7 @@ const rules: FormRules = {
   private_key: [
     {
       validator: (_rule, value, callback) => {
-        if (form.auth_type === 'key' && !value && !props.host?.has_private_key) {
+        if (!useVault.value && form.auth_type === 'key' && !value && !props.host?.has_private_key) {
           callback(new Error('密钥认证需要填写私钥'))
         } else callback()
       },
@@ -79,12 +84,27 @@ watch(
     form.password = ''
     form.private_key = ''
     form.passphrase = ''
+    form.credential_id = host?.credential_id || null
+    selectedCredentialId.value = host?.credential_id || 0
     form.os_name = host?.os_name || ''
     form.os_version = host?.os_version || ''
     form.remark = host?.remark || ''
     formRef.value?.clearValidate()
   },
 )
+
+function onCredentialChange(value: number) {
+  selectedCredentialId.value = value
+  const credential = props.credentials.find((item) => item.id === value)
+  if (credential) {
+    form.auth_type = credential.auth_type
+    form.password = ''
+    form.private_key = ''
+    form.passphrase = ''
+  }
+  form.credential_id = value > 0 ? value : null
+  formRef.value?.clearValidate(['password', 'private_key'])
+}
 
 function onOSTypeChange(value: string) {
   if (form.os_version && !versionsFor(value).includes(form.os_version)) {
@@ -100,6 +120,11 @@ async function submit() {
   try {
     const payload: HostPayload = {
       ...form,
+      credential_id: selectedCredentialId.value > 0 ? selectedCredentialId.value : null,
+      auth_type: useVault.value ? (selectedCredential.value?.auth_type || form.auth_type) : form.auth_type,
+      password: useVault.value ? '' : form.password,
+      private_key: useVault.value ? '' : form.private_key,
+      passphrase: useVault.value ? '' : form.passphrase,
       name: form.name.trim(),
       group_name: form.group_name.trim() || '默认分组',
       host: form.host.trim(),
@@ -161,7 +186,33 @@ async function submit() {
       </div>
 
       <div class="form-section-title"><span>02</span> 身份验证</div>
-      <el-radio-group v-model="form.auth_type" class="auth-switch">
+      <el-form-item label="凭据来源">
+        <el-select
+          :model-value="selectedCredentialId"
+          class="credential-select"
+          placeholder="选择凭据来源"
+          @update:model-value="onCredentialChange(Number($event))"
+        >
+          <el-option label="内联凭据（手填密码或私钥）" :value="0" />
+          <el-option
+            v-for="credential in credentials"
+            :key="credential.id"
+            :label="`${credential.name} · ${credential.auth_type === 'key' ? '密钥' : '密码'}`"
+            :value="credential.id"
+          />
+        </el-select>
+        <div class="field-hint">可从凭据库选择可复用凭据；删除被引用的凭据前需先解除绑定。</div>
+      </el-form-item>
+
+      <div v-if="useVault && selectedCredential" class="vault-binding">
+        <span class="vault-binding-icon"><el-icon><Key /></el-icon></span>
+        <div>
+          <strong>{{ selectedCredential.name }}</strong>
+          <p>{{ selectedCredential.auth_type === 'key' ? 'SSH 私钥凭据' : 'SSH 密码凭据' }} · AES-256-GCM 加密存储</p>
+        </div>
+      </div>
+
+      <el-radio-group v-if="!useVault" v-model="form.auth_type" class="auth-switch">
         <el-radio-button value="password">
           <el-icon><Lock /></el-icon>
           密码认证
@@ -172,7 +223,7 @@ async function submit() {
         </el-radio-button>
       </el-radio-group>
 
-      <template v-if="form.auth_type === 'password'">
+      <template v-if="!useVault && form.auth_type === 'password'">
         <el-form-item label="SSH 密码" prop="password" class="credential-field">
           <el-input
             v-model="form.password"
@@ -185,7 +236,7 @@ async function submit() {
         </el-form-item>
       </template>
 
-      <template v-else>
+      <template v-else-if="!useVault">
         <el-form-item label="私钥内容" prop="private_key" class="credential-field">
           <el-input
             v-model="form.private_key"
@@ -288,6 +339,45 @@ async function submit() {
   display: grid;
   grid-template-columns: 0.72fr 1fr;
   gap: 13px;
+}
+
+.credential-select {
+  width: 100%;
+}
+
+.vault-binding {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  border: 1px solid #dceee9;
+  background: #f5fbf9;
+}
+
+.vault-binding-icon {
+  width: 31px;
+  height: 31px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: #e6f5f1;
+  color: #218d79;
+  font-size: 14px;
+}
+
+.vault-binding strong {
+  color: #405e57;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.vault-binding p {
+  margin: 3px 0 0;
+  color: #8ca09a;
+  font-size: 9px;
 }
 
 .auth-switch {

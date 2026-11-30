@@ -13,6 +13,7 @@ services:
       APP_DB_PATH: /data/webssh.db
       APP_INIT_ADMIN_USER: ${APP_INIT_ADMIN_USER:-admin}
       APP_INIT_ADMIN_PASS: ${APP_INIT_ADMIN_PASS:-}
+      APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-}
       TZ: ${TZ:-UTC}
     volumes:
       - airconnector-data:/data

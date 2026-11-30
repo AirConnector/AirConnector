@@ -1,6 +1,7 @@
 import { computed, markRaw, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api, apiError, isCanceled, sftpDownloadURL } from '@/api/client'
+import { sftpApi } from '@/api/sftp'
 import type { Host, SFTPEntry, TransferTask } from '@/types'
 
 export interface UploadItem {
@@ -9,7 +10,7 @@ export interface UploadItem {
 }
 
 const MAX_CONCURRENT = 3
-const ACTIVE = new Set(['uploading', 'downloading'])
+const ACTIVE = new Set(['uploading', 'downloading', 'transferring'])
 
 function uid() {
   if (crypto.randomUUID) return crypto.randomUUID()
@@ -36,7 +37,7 @@ export const useTransferStore = defineStore('transfers', () => {
   const activeCount = computed(() => tasks.value.filter((task) => ACTIVE.has(task.status)).length)
 
   function tasksForHost(hostId: number) {
-    return tasks.value.filter((task) => task.hostId === hostId)
+    return tasks.value.filter((task) => task.hostId === hostId || task.destHostId === hostId)
   }
 
   function finishedCount(hostId?: number) {
@@ -62,7 +63,7 @@ export const useTransferStore = defineStore('transfers', () => {
 
   async function run(task: TransferTask) {
     if (task.direction === 'upload') await runUpload(task)
-    else await runDownload(task)
+    else if (task.direction === 'download') await runDownload(task)
     void pump()
   }
 
@@ -187,6 +188,10 @@ export const useTransferStore = defineStore('transfers', () => {
       task.status = 'canceled'
       return
     }
+    if (task.direction === 'server' && task.status === 'transferring') {
+      void cancelServerTask(task)
+      return
+    }
     if (ACTIVE.has(task.status)) {
       task.controller?.abort()
     }
@@ -208,6 +213,125 @@ export const useTransferStore = defineStore('transfers', () => {
     )
   }
 
+  async function enqueueArchiveDownload(host: Host, baseDir: string, names: string[]) {
+    let task: TransferTask = {
+      id: uid(),
+      hostId: host.id,
+      hostName: host.name,
+      name: `archive-${new Date().toISOString().slice(0, 10)}.tar.gz`,
+      direction: 'archive',
+      status: 'downloading',
+      loaded: 0,
+      total: 0,
+      targetDir: baseDir,
+    }
+    tasks.value.push(task)
+    task = tasks.value[tasks.value.length - 1]
+    const controller = markRaw(new AbortController())
+    task.controller = controller
+    try {
+      const response = await api.post(`/sftp/${host.id}/archive-download`, {
+        base_dir: baseDir,
+        paths: names,
+      }, {
+        responseType: 'blob',
+        timeout: 0,
+        signal: controller.signal,
+        onDownloadProgress: (event) => {
+          task.loaded = event.loaded
+          if (event.total) task.total = event.total
+        },
+      })
+      const blob = response.data as Blob
+      const disposition = String(response.headers['content-disposition'] || '')
+      const match = /filename="([^"]+)"/.exec(disposition)
+      const filename = match?.[1] || task.name
+      task.name = filename
+      task.total = blob.size || task.loaded
+      task.loaded = task.total
+      task.status = 'done'
+      saveBlob(blob, filename)
+    } catch (error) {
+      if (isCanceled(error) || controller.signal.aborted) task.status = 'canceled'
+      else {
+        task.status = 'error'
+        task.error = apiError(error)
+      }
+    } finally {
+      task.controller = undefined
+    }
+    return task
+  }
+
+  async function enqueueServerTransfer(srcHost: Host, dstHost: Host, srcPath: string, dstDir: string) {
+    const result = await sftpApi.startTransfer({
+      src_host_id: srcHost.id,
+      src_path: srcPath,
+      dst_host_id: dstHost.id,
+      dst_dir: dstDir,
+    })
+    const name = srcPath.split('/').filter(Boolean).pop() || srcPath
+    let task: TransferTask = {
+      id: result.task_id,
+      hostId: srcHost.id,
+      hostName: srcHost.name,
+      destHostId: dstHost.id,
+      destHostName: dstHost.name,
+      name,
+      direction: 'server',
+      status: 'transferring',
+      loaded: result.task.loaded_bytes || 0,
+      total: result.task.total_bytes || 0,
+      remotePath: srcPath,
+      destDir: dstDir,
+    }
+    tasks.value.push(task)
+    task = tasks.value[tasks.value.length - 1]
+    void pollServerTask(task.id)
+    return task
+  }
+
+  async function pollServerTask(taskId: string) {
+    const task = tasks.value.find((item) => item.id === taskId)
+    if (!task) return
+    await new Promise((resolve) => window.setTimeout(resolve, 900))
+    if (!tasks.value.some((item) => item.id === taskId)) return
+    try {
+      const info = await sftpApi.getTransfer(taskId)
+      task.loaded = info.loaded_bytes
+      task.total = info.total_bytes
+      task.error = info.error
+      if (info.status === 'running') {
+        task.status = 'transferring'
+        void pollServerTask(taskId)
+        return
+      }
+      if (info.status === 'done') {
+        task.status = 'done'
+        task.loaded = info.total_bytes
+        refreshEpoch.value++
+      } else if (info.status === 'canceled') {
+        task.status = 'canceled'
+      } else {
+        task.status = 'error'
+      }
+    } catch (error) {
+      task.status = 'error'
+      task.error = apiError(error)
+    }
+  }
+
+  async function cancelServerTask(task: TransferTask) {
+    try {
+      const info = await sftpApi.cancelTransfer(task.id)
+      task.loaded = info.loaded_bytes
+      task.total = info.total_bytes
+      task.status = info.status === 'canceled' ? 'canceled' : 'transferring'
+    } catch (error) {
+      task.error = apiError(error)
+    }
+  }
+
   function nativeDownload(hostId: number, path: string) {
     const link = document.createElement('a')
     link.href = sftpDownloadURL(hostId, path)
@@ -225,6 +349,8 @@ export const useTransferStore = defineStore('transfers', () => {
     finishedCount,
     enqueueUploads,
     enqueueDownload,
+    enqueueArchiveDownload,
+    enqueueServerTransfer,
     cancel,
     removeTask,
     clearFinished,

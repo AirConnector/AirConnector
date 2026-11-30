@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { SFTPListResponse, SFTPReadResponse } from '@/types'
+import type { SFTPListResponse, SFTPReadResponse, ServerTransfer } from '@/types'
 
 export const sftpApi = {
   async list(hostId: number, path: string, showHidden: boolean, sort = 'name', order = 'asc') {
@@ -36,6 +36,40 @@ export const sftpApi = {
       path,
       content,
     })
+    return data
+  },
+  async archiveDownload(hostId: number, baseDir: string, paths: string[]) {
+    const { data } = await api.post<Blob>(`/sftp/${hostId}/archive-download`, {
+      base_dir: baseDir,
+      paths,
+    }, { responseType: 'blob', timeout: 0 })
+    return data
+  },
+  async extract(hostId: number, path: string, targetDir?: string) {
+    const { data } = await api.post<{ message: string; target_dir: string; output?: string }>(`/sftp/${hostId}/extract`, {
+      path,
+      target_dir: targetDir || '',
+    }, { timeout: 5 * 60_000 })
+    return data
+  },
+  async chmod(hostId: number, path: string, mode: string, recursive: boolean) {
+    const { data } = await api.post<{ message: string; path: string; mode: string; recursive: boolean }>(
+      `/sftp/${hostId}/chmod`,
+      { path, mode, recursive },
+      { timeout: 2 * 60_000 },
+    )
+    return data
+  },
+  async startTransfer(payload: { src_host_id: number; src_path: string; dst_host_id: number; dst_dir: string }) {
+    const { data } = await api.post<{ task_id: string; task: ServerTransfer }>('/sftp/transfer', payload)
+    return data
+  },
+  async getTransfer(taskId: string) {
+    const { data } = await api.get<ServerTransfer>(`/sftp/transfer/${taskId}`)
+    return data
+  },
+  async cancelTransfer(taskId: string) {
+    const { data } = await api.post<ServerTransfer>(`/sftp/transfer/${taskId}/cancel`)
     return data
   },
 }

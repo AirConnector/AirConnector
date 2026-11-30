@@ -24,6 +24,8 @@ type Host struct {
 	EncryptedPassword string    `json:"-"`
 	EncryptedPK       string    `json:"-"`
 	EncryptedPass     string    `json:"-"`
+	CredentialID      *int64    `json:"credential_id"`
+	CredentialName    string    `json:"credential_name"`
 	OSName            string    `json:"os_name"`
 	OSVersion         string    `json:"os_version"`
 	Remark            string    `json:"remark"`
@@ -32,40 +34,44 @@ type Host struct {
 }
 
 type HostResponse struct {
-	ID            int64     `json:"id"`
-	Name          string    `json:"name"`
-	GroupName     string    `json:"group_name"`
-	Host          string    `json:"host"`
-	Port          int       `json:"port"`
-	Username      string    `json:"username"`
-	AuthType      string    `json:"auth_type"`
-	HasPassword   bool      `json:"has_password"`
-	HasPrivateKey bool      `json:"has_private_key"`
-	HasPassphrase bool      `json:"has_passphrase"`
-	OSName        string    `json:"os_name"`
-	OSVersion     string    `json:"os_version"`
-	Remark        string    `json:"remark"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             int64     `json:"id"`
+	Name           string    `json:"name"`
+	GroupName      string    `json:"group_name"`
+	Host           string    `json:"host"`
+	Port           int       `json:"port"`
+	Username       string    `json:"username"`
+	AuthType       string    `json:"auth_type"`
+	HasPassword    bool      `json:"has_password"`
+	HasPrivateKey  bool      `json:"has_private_key"`
+	HasPassphrase  bool      `json:"has_passphrase"`
+	CredentialID   *int64    `json:"credential_id"`
+	CredentialName string    `json:"credential_name"`
+	OSName         string    `json:"os_name"`
+	OSVersion      string    `json:"os_version"`
+	Remark         string    `json:"remark"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func (h Host) Public() HostResponse {
 	return HostResponse{
-		ID:            h.ID,
-		Name:          h.Name,
-		GroupName:     h.GroupName,
-		Host:          h.Host,
-		Port:          h.Port,
-		Username:      h.Username,
-		AuthType:      h.AuthType,
-		HasPassword:   h.EncryptedPassword != "",
-		HasPrivateKey: h.EncryptedPK != "",
-		HasPassphrase: h.EncryptedPass != "",
-		OSName:        h.OSName,
-		OSVersion:     h.OSVersion,
-		Remark:        h.Remark,
-		CreatedAt:     h.CreatedAt,
-		UpdatedAt:     h.UpdatedAt,
+		ID:             h.ID,
+		Name:           h.Name,
+		GroupName:      h.GroupName,
+		Host:           h.Host,
+		Port:           h.Port,
+		Username:       h.Username,
+		AuthType:       h.AuthType,
+		HasPassword:    h.EncryptedPassword != "",
+		HasPrivateKey:  h.EncryptedPK != "",
+		HasPassphrase:  h.EncryptedPass != "",
+		CredentialID:   h.CredentialID,
+		CredentialName: h.CredentialName,
+		OSName:         h.OSName,
+		OSVersion:      h.OSVersion,
+		Remark:         h.Remark,
+		CreatedAt:      h.CreatedAt,
+		UpdatedAt:      h.UpdatedAt,
 	}
 }
 
@@ -85,4 +91,40 @@ type Command struct {
 	Targets     []OSTarget `json:"targets"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type Credential struct {
+	ID                int64     `json:"-"`
+	UserID            int64     `json:"-"`
+	Name              string    `json:"name"`
+	AuthType          string    `json:"auth_type"`
+	EncryptedPassword string    `json:"-"`
+	EncryptedPK       string    `json:"-"`
+	EncryptedPass     string    `json:"-"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+type CredentialResponse struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	AuthType      string    `json:"auth_type"`
+	HasPassword   bool      `json:"has_password"`
+	HasPrivateKey bool      `json:"has_private_key"`
+	HasPassphrase bool      `json:"has_passphrase"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (c Credential) Public() CredentialResponse {
+	return CredentialResponse{
+		ID:            c.ID,
+		Name:          c.Name,
+		AuthType:      c.AuthType,
+		HasPassword:   c.EncryptedPassword != "",
+		HasPrivateKey: c.EncryptedPK != "",
+		HasPassphrase: c.EncryptedPass != "",
+		CreatedAt:     c.CreatedAt,
+		UpdatedAt:     c.UpdatedAt,
+	}
 }

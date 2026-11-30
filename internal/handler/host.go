@@ -4,7 +4,10 @@ import (
 	"database/sql"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,27 +24,31 @@ type HostHandler struct {
 }
 
 type hostRequest struct {
-	Name       string `json:"name"`
-	GroupName  string `json:"group_name"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Username   string `json:"username"`
-	AuthType   string `json:"auth_type"`
-	Password   string `json:"password"`
-	PrivateKey string `json:"private_key"`
-	Passphrase string `json:"passphrase"`
-	OSName     string `json:"os_name"`
-	OSVersion  string `json:"os_version"`
-	Remark     string `json:"remark"`
+	Name         string `json:"name"`
+	GroupName    string `json:"group_name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	AuthType     string `json:"auth_type"`
+	Password     string `json:"password"`
+	PrivateKey   string `json:"private_key"`
+	Passphrase   string `json:"passphrase"`
+	CredentialID *int64 `json:"credential_id"`
+	OSName       string `json:"os_name"`
+	OSVersion    string `json:"os_version"`
+	Remark       string `json:"remark"`
 }
 
 func (h *HostHandler) List(c *gin.Context) {
 	user := currentUser(c)
 	rows, err := h.DB.Query(`
-		SELECT id, user_id, name, group_name, host, port, username, auth_type,
-		       encrypted_password, encrypted_private_key, encrypted_passphrase,
-		       os_name, os_version, remark, created_at, updated_at
-		FROM hosts WHERE user_id = ? ORDER BY group_name ASC, name ASC, id ASC`, user.ID)
+		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
+		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
+		       h.credential_id, COALESCE(c.name, ''),
+		       h.os_name, h.os_version, h.remark, h.created_at, h.updated_at
+		FROM hosts h
+		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
+		WHERE h.user_id = ? ORDER BY h.group_name ASC, h.name ASC, h.id ASC`, user.ID)
 	if err != nil {
 		writeInternalError(c, err)
 		return
@@ -115,17 +122,24 @@ func (h *HostHandler) Create(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
+	user := currentUser(c)
 	if err := normalizeHostRequest(&req); err != nil {
 		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AuthType == "password" && req.Password == "" {
-		writeError(c, http.StatusBadRequest, "密码认证需要填写密码")
+	if err := h.applyCredentialBinding(&req, user.ID); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AuthType == "key" && strings.TrimSpace(req.PrivateKey) == "" {
-		writeError(c, http.StatusBadRequest, "密钥认证需要填写私钥")
-		return
+	if req.CredentialID == nil {
+		if req.AuthType == "password" && req.Password == "" {
+			writeError(c, http.StatusBadRequest, "密码认证需要填写密码")
+			return
+		}
+		if req.AuthType == "key" && strings.TrimSpace(req.PrivateKey) == "" {
+			writeError(c, http.StatusBadRequest, "密钥认证需要填写私钥")
+			return
+		}
 	}
 
 	encPassword, err := h.Cipher.Encrypt(req.Password)
@@ -144,15 +158,15 @@ func (h *HostHandler) Create(c *gin.Context) {
 		return
 	}
 
-	user := currentUser(c)
 	result, err := h.DB.Exec(`
 		INSERT INTO hosts (
 			user_id, name, group_name, host, port, username, auth_type,
 			encrypted_password, encrypted_private_key, encrypted_passphrase,
-			os_name, os_version, remark
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			credential_id, os_name, os_version, remark
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		user.ID, req.Name, req.GroupName, req.Host, req.Port, req.Username, req.AuthType,
-		encPassword, encKey, encPassphrase, req.OSName, req.OSVersion, req.Remark,
+		encPassword, encKey, encPassphrase, nullableID(req.CredentialID),
+		req.OSName, req.OSVersion, req.Remark,
 	)
 	if err != nil {
 		writeInternalError(c, err)
@@ -192,6 +206,10 @@ func (h *HostHandler) Update(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := h.applyCredentialBinding(&req, user.ID); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Empty secret inputs deliberately retain the previously stored ciphertext.
 	encPassword := current.EncryptedPassword
@@ -219,23 +237,26 @@ func (h *HostHandler) Update(c *gin.Context) {
 		}
 	}
 
-	if req.AuthType == "password" && encPassword == "" {
-		writeError(c, http.StatusBadRequest, "密码认证需要填写密码")
-		return
-	}
-	if req.AuthType == "key" && encKey == "" {
-		writeError(c, http.StatusBadRequest, "密钥认证需要填写私钥")
-		return
+	if req.CredentialID == nil {
+		if req.AuthType == "password" && encPassword == "" {
+			writeError(c, http.StatusBadRequest, "密码认证需要填写密码")
+			return
+		}
+		if req.AuthType == "key" && encKey == "" {
+			writeError(c, http.StatusBadRequest, "密钥认证需要填写私钥")
+			return
+		}
 	}
 
 	if _, err := h.DB.Exec(`
 		UPDATE hosts SET
 			name = ?, group_name = ?, host = ?, port = ?, username = ?, auth_type = ?,
 			encrypted_password = ?, encrypted_private_key = ?, encrypted_passphrase = ?,
-			os_name = ?, os_version = ?, remark = ?, updated_at = CURRENT_TIMESTAMP
+			credential_id = ?, os_name = ?, os_version = ?, remark = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`,
 		req.Name, req.GroupName, req.Host, req.Port, req.Username, req.AuthType,
-		encPassword, encKey, encPassphrase, req.OSName, req.OSVersion, req.Remark,
+		encPassword, encKey, encPassphrase, nullableID(req.CredentialID),
+		req.OSName, req.OSVersion, req.Remark,
 		id, user.ID,
 	); err != nil {
 		writeInternalError(c, err)
@@ -308,6 +329,121 @@ func (h *HostHandler) Test(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "连接成功", "os_info": info})
 }
 
+func (h *HostHandler) applyCredentialBinding(req *hostRequest, userID int64) error {
+	if req.CredentialID != nil && *req.CredentialID <= 0 {
+		req.CredentialID = nil
+	}
+	if req.CredentialID == nil {
+		return nil
+	}
+	credential, err := h.SSH.LoadCredential(userID, *req.CredentialID)
+	if err != nil {
+		if isNoRows(err) {
+			return errString("凭据不存在")
+		}
+		return err
+	}
+	req.AuthType = credential.AuthType
+	return nil
+}
+
+func nullableID(id *int64) any {
+	if id == nil {
+		return nil
+	}
+	return *id
+}
+
+type importConfigRequest struct {
+	Content string `json:"content"`
+}
+
+func (h *HostHandler) ImportSSHConfig(c *gin.Context) {
+	var req importConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	if len(req.Content) > 1024*1024 {
+		writeError(c, http.StatusRequestEntityTooLarge, "配置文件不能超过 1 MB")
+		return
+	}
+	hosts := service.ParseSSHConfig(req.Content)
+	c.JSON(http.StatusOK, gin.H{"hosts": hosts})
+}
+
+type pingRequest struct {
+	HostIDs []int64 `json:"host_ids"`
+}
+
+type pingResult struct {
+	HostID    int64  `json:"host_id"`
+	Online    bool   `json:"online"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (h *HostHandler) Ping(c *gin.Context) {
+	var req pingRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	if len(req.HostIDs) == 0 {
+		writeError(c, http.StatusBadRequest, "请选择至少一台主机")
+		return
+	}
+	if len(req.HostIDs) > 500 {
+		writeError(c, http.StatusBadRequest, "单次最多检测 500 台主机")
+		return
+	}
+	user := currentUser(c)
+	seen := make(map[int64]bool, len(req.HostIDs))
+	hosts := make([]model.Host, 0, len(req.HostIDs))
+	results := make([]pingResult, 0, len(req.HostIDs))
+	for _, id := range req.HostIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		host, err := h.SSH.LoadHost(user.ID, id)
+		if err != nil {
+			results = append(results, pingResult{HostID: id, Error: "主机不存在"})
+			continue
+		}
+		hosts = append(hosts, host)
+	}
+
+	semaphore := make(chan struct{}, 20)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, host := range hosts {
+		host := host
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			start := time.Now()
+			address := net.JoinHostPort(host.Host, strconv.Itoa(host.Port))
+			conn, err := net.DialTimeout("tcp", address, 2*time.Second)
+			latency := time.Since(start).Milliseconds()
+			result := pingResult{HostID: host.ID, LatencyMS: latency}
+			if err != nil {
+				result.Error = "连接失败"
+			} else {
+				result.Online = true
+				_ = conn.Close()
+			}
+			mu.Lock()
+			results = append(results, result)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	c.JSON(http.StatusOK, results)
+}
+
 func normalizeHostRequest(req *hostRequest) error {
 	req.Name = strings.TrimSpace(req.Name)
 	req.GroupName = strings.TrimSpace(req.GroupName)
@@ -356,11 +492,17 @@ func (e errString) Error() string { return string(e) }
 func scanHost(scanner interface{ Scan(...any) error }) (model.Host, error) {
 	var host model.Host
 	var port int
+	var credentialID sql.NullInt64
 	err := scanner.Scan(
 		&host.ID, &host.UserID, &host.Name, &host.GroupName, &host.Host, &port, &host.Username, &host.AuthType,
 		&host.EncryptedPassword, &host.EncryptedPK, &host.EncryptedPass,
+		&credentialID, &host.CredentialName,
 		&host.OSName, &host.OSVersion, &host.Remark, &host.CreatedAt, &host.UpdatedAt,
 	)
 	host.Port = port
+	if credentialID.Valid {
+		id := credentialID.Int64
+		host.CredentialID = &id
+	}
 	return host, err
 }

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowUp,
+  Box,
   Close,
   Delete,
   Document,
@@ -13,9 +14,12 @@ import {
   FolderAdd,
   FolderOpened,
   Link,
+  Lock,
+  Monitor,
   MoreFilled,
   Picture,
   Refresh,
+  Right,
   Tickets,
   Upload,
   UploadFilled,
@@ -26,6 +30,8 @@ import { useTransferStore, type UploadItem } from '@/stores/transferQueue'
 import { formatBytes, formatDate } from '@/utils/format'
 import FileEditorModal from '@/components/FileEditorModal.vue'
 import TransferDrawer from '@/components/TransferDrawer.vue'
+import ChmodDialog from '@/components/ChmodDialog.vue'
+import CrossTransferDialog from '@/components/CrossTransferDialog.vue'
 import type { Host, SFTPEntry } from '@/types'
 
 const props = defineProps<{
@@ -33,7 +39,7 @@ const props = defineProps<{
   visible: boolean
 }>()
 const emit = defineEmits<{
-  'open-terminal': []
+  'open-terminal': [path: string]
 }>()
 
 interface FSEntry {
@@ -65,6 +71,19 @@ const preparingUpload = ref(false)
 const transferOpen = ref(false)
 const editorOpen = ref(false)
 const editingEntry = ref<SFTPEntry | null>(null)
+const tableRef = ref()
+const selectedRows = ref<SFTPEntry[]>([])
+const chmodOpen = ref(false)
+const chmodEntry = ref<SFTPEntry | null>(null)
+const crossOpen = ref(false)
+const crossEntry = ref<SFTPEntry | null>(null)
+const contextMenu = ref({
+  visible: false,
+  x: 0,
+  y: 0,
+  path: '',
+  entry: null as SFTPEntry | null,
+})
 let dragDepth = 0
 let requestSequence = 0
 let refreshTimer = 0
@@ -82,7 +101,7 @@ const breadcrumbs = computed(() => {
 })
 
 const activeTransfers = computed(
-  () => transfer.tasksForHost(props.host.id).filter((task) => ['queued', 'uploading', 'downloading'].includes(task.status)).length,
+  () => transfer.tasksForHost(props.host.id).filter((task) => ['queued', 'uploading', 'downloading', 'transferring'].includes(task.status)).length,
 )
 const totalTransfers = computed(() => transfer.tasksForHost(props.host.id).length)
 const canGoUp = computed(() => Boolean(currentPath.value) && currentPath.value !== '/')
@@ -105,6 +124,16 @@ watch(showHidden, (value) => {
   localStorage.setItem('airconnector.sftp.hidden', value ? '1' : '0')
   if (loaded.value) void load(currentPath.value)
 })
+
+watch(
+  () => props.host.id,
+  () => {
+    loaded.value = false
+    entries.value = []
+    currentPath.value = ''
+    if (props.visible) void load('')
+  },
+)
 
 watch(
   () => transfer.refreshEpoch,
@@ -147,6 +176,7 @@ async function load(target = currentPath.value, quiet = false) {
 function navigate(target: string) {
   if (!target) return
   editingPath.value = false
+  closeContextMenu()
   void load(target)
 }
 
@@ -320,7 +350,120 @@ function handleMore(command: string, entry: SFTPEntry) {
   if (command === 'native-download') {
     transfer.nativeDownload(props.host.id, entry.path)
   }
+  if (command === 'extract') void extractEntry(entry)
+  if (command === 'chmod') openChmod(entry)
+  if (command === 'cross-transfer') openCrossTransfer(entry)
+  if (command === 'terminal') emit('open-terminal', currentPath.value)
+  if (command === 'archive-selected') void archiveSelected()
 }
+
+function onSelectionChange(rows: SFTPEntry[]) {
+  selectedRows.value = rows
+  closeContextMenu()
+}
+
+function isArchiveFile(entry: SFTPEntry) {
+  const name = entry.name.toLowerCase()
+  return name.endsWith('.tar.gz') || name.endsWith('.tgz') || name.endsWith('.tar') || name.endsWith('.zip')
+}
+
+async function archiveSelected() {
+  if (!selectedRows.value.length) return
+  transferOpen.value = true
+  const names = selectedRows.value.map((entry) => entry.name)
+  ElMessage.info(`正在打包 ${names.length} 个项目…`)
+  void transfer.enqueueArchiveDownload(props.host, currentPath.value, names)
+  tableRef.value?.clearSelection()
+}
+
+async function extractEntry(entry: SFTPEntry) {
+  try {
+    const { value } = await ElMessageBox.prompt('解压到指定目录（必须是绝对路径）', '在线解压', {
+      confirmButtonText: '开始解压',
+      cancelButtonText: '取消',
+      inputValue: currentPath.value,
+      inputValidator: (input) => {
+        if (!input?.trim()) return '目标目录不能为空'
+        if (!input.trim().startsWith('/')) return '目标目录必须是绝对路径'
+        return true
+      },
+    })
+    const result = await sftpApi.extract(props.host.id, entry.path, value.trim())
+    ElMessage.success(`${result.message}：${result.target_dir}`)
+    await load(currentPath.value)
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(apiError(error))
+  }
+}
+
+function openChmod(entry: SFTPEntry) {
+  chmodEntry.value = entry
+  chmodOpen.value = true
+}
+
+function openCrossTransfer(entry: SFTPEntry) {
+  crossEntry.value = entry
+  crossOpen.value = true
+}
+
+function onChmodSaved() {
+  void load(currentPath.value, true)
+}
+
+function onCrossTransferStarted() {
+  transferOpen.value = true
+}
+
+function onRowContextMenu(row: SFTPEntry, _column: unknown, event: MouseEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+  openContextMenu(event, row.is_dir ? row.path : currentPath.value, row)
+}
+
+function onBlankContextMenu(event: MouseEvent) {
+  openContextMenu(event, currentPath.value, null)
+}
+
+function openContextMenu(event: MouseEvent, targetPath: string, entry: SFTPEntry | null) {
+  const width = 214
+  const height = entry ? 142 : 44
+  contextMenu.value = {
+    visible: true,
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+    path: targetPath,
+    entry,
+  }
+}
+
+function closeContextMenu() {
+  contextMenu.value.visible = false
+}
+
+function openTerminalHere() {
+  if (!contextMenu.value.path) return
+  emit('open-terminal', contextMenu.value.path)
+  closeContextMenu()
+}
+
+function openContextChmod() {
+  const entry = contextMenu.value.entry
+  closeContextMenu()
+  if (entry) openChmod(entry)
+}
+
+function openContextExtract() {
+  const entry = contextMenu.value.entry
+  closeContextMenu()
+  if (entry) void extractEntry(entry)
+}
+
+function openContextTransfer() {
+  const entry = contextMenu.value.entry
+  closeContextMenu()
+  if (entry) openCrossTransfer(entry)
+}
+
 
 function enqueueUploads(items: UploadItem[]) {
   if (!items.length) {
@@ -472,6 +615,7 @@ defineExpose({ refresh })
 
 onBeforeUnmount(() => {
   window.clearTimeout(refreshTimer)
+  closeContextMenu()
 })
 </script>
 
@@ -533,6 +677,9 @@ onBeforeUnmount(() => {
           </label>
           <span class="action-divider" />
           <el-button size="small" :icon="FolderAdd" :disabled="!loaded" @click="createFolder">新建文件夹</el-button>
+          <el-button size="small" :icon="Box" :disabled="!loaded || !selectedRows.length" @click="archiveSelected">
+            打包下载{{ selectedRows.length ? ` (${selectedRows.length})` : '' }}
+          </el-button>
           <el-button size="small" :icon="Upload" :disabled="!loaded || preparingUpload" @click="triggerUpload">上传文件</el-button>
           <el-button
             size="small"
@@ -548,8 +695,9 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="sftp-table-wrap">
+    <div class="sftp-table-wrap" @contextmenu.prevent="onBlankContextMenu">
       <el-table
+        ref="tableRef"
         v-loading="loading"
         :data="entries"
         row-key="path"
@@ -558,7 +706,10 @@ onBeforeUnmount(() => {
         :default-sort="{ prop: 'name', order: 'ascending' }"
         @sort-change="onSortChange"
         @row-dblclick="onRowDoubleClick"
+        @selection-change="onSelectionChange"
+        @row-contextmenu="onRowContextMenu"
       >
+        <el-table-column type="selection" width="38" />
         <el-table-column prop="name" label="名称" min-width="290" sortable="custom">
           <template #default="{ row }">
             <div class="file-cell" :class="{ hidden: row.name.startsWith('.') }">
@@ -605,7 +756,19 @@ onBeforeUnmount(() => {
                 </button>
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item v-if="!row.is_dir" command="native-download">
+                    <el-dropdown-item v-if="row.is_dir" command="terminal">
+                      <el-icon><Monitor /></el-icon>在此目录打开终端
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="!row.is_dir && isArchiveFile(row)" command="extract">
+                      <el-icon><Box /></el-icon>在线解压
+                    </el-dropdown-item>
+                    <el-dropdown-item command="chmod">
+                      <el-icon><Lock /></el-icon>修改权限
+                    </el-dropdown-item>
+                    <el-dropdown-item command="cross-transfer">
+                      <el-icon><Right /></el-icon>跨服直传
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="!row.is_dir" command="native-download" divided>
                       <el-icon><Download /></el-icon>浏览器原生下载
                     </el-dropdown-item>
                     <el-dropdown-item command="rename">
@@ -663,6 +826,46 @@ onBeforeUnmount(() => {
     </footer>
 
     <TransferDrawer v-model="transferOpen" :host-id="host.id" />
+
+    <Teleport to="body">
+      <div v-if="contextMenu.visible" class="sftp-context-layer" @mousedown="closeContextMenu" @contextmenu.prevent="closeContextMenu">
+        <div
+          class="sftp-context-menu"
+          :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+          @mousedown.stop
+        >
+          <button type="button" @click="openTerminalHere">
+            <el-icon><Monitor /></el-icon>
+            <span>在此目录打开终端</span>
+            <small>{{ contextMenu.path }}</small>
+          </button>
+          <template v-if="contextMenu.entry">
+            <div class="context-divider" />
+            <button v-if="!contextMenu.entry.is_dir && isArchiveFile(contextMenu.entry)" type="button" @click="openContextExtract">
+              <el-icon><Box /></el-icon>
+              <span>在线解压</span>
+            </button>
+            <button type="button" @click="openContextChmod">
+              <el-icon><Lock /></el-icon>
+              <span>修改权限</span>
+            </button>
+            <button type="button" @click="openContextTransfer">
+              <el-icon><Right /></el-icon>
+              <span>跨服直传</span>
+            </button>
+          </template>
+        </div>
+      </div>
+    </Teleport>
+
+    <ChmodDialog v-model="chmodOpen" :host-id="host.id" :entry="chmodEntry" @saved="onChmodSaved" />
+    <CrossTransferDialog
+      v-model="crossOpen"
+      :host="host"
+      :entry="crossEntry"
+      :current-path="currentPath"
+      @started="onCrossTransferStarted"
+    />
 
     <Transition name="drop">
       <div v-if="dragActive" class="drop-overlay">
@@ -1303,6 +1506,59 @@ onBeforeUnmount(() => {
 .drop-enter-from,
 .drop-leave-to {
   opacity: 0;
+}
+
+.sftp-context-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+
+.sftp-context-menu {
+  position: fixed;
+  width: 214px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid #dfe8ef;
+  background: #fff;
+  box-shadow: 0 18px 45px rgba(17, 37, 56, 0.2);
+  z-index: 81;
+}
+
+.sftp-context-menu button {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #5a6f82;
+  font-size: 9.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sftp-context-menu button:hover {
+  background: #f2f8f6;
+  color: #177f6d;
+}
+
+.sftp-context-menu button .el-icon {
+  color: #78928b;
+  font-size: 12px;
+}
+
+.sftp-context-menu button small {
+  display: none;
+}
+
+.context-divider {
+  height: 1px;
+  margin: 4px 5px;
+  background: #edf2f5;
 }
 
 @media (max-width: 850px) {

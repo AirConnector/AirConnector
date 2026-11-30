@@ -12,6 +12,9 @@ const (
 	DefaultMaxLoginAttempts = 3
 	// DefaultLoginLockDuration is the cooldown period after the threshold.
 	DefaultLoginLockDuration = 10 * time.Minute
+	// DefaultIPMaxLoginAttempts allows a shared NAT to recover from a few
+	// individual typos while still throttling distributed username attacks.
+	DefaultIPMaxLoginAttempts = 10
 
 	defaultAttemptWindow = 10 * time.Minute
 	defaultMaxEntries    = 10_000
@@ -30,6 +33,7 @@ type LoginLimiter struct {
 
 	attempts      map[string]*loginAttempt
 	maxAttempts   int
+	ipMaxAttempts int
 	lockDuration  time.Duration
 	attemptWindow time.Duration
 	maxEntries    int
@@ -39,6 +43,7 @@ type LoginLimiter struct {
 func NewLoginLimiter() *LoginLimiter {
 	return newLoginLimiter(
 		DefaultMaxLoginAttempts,
+		DefaultIPMaxLoginAttempts,
 		DefaultLoginLockDuration,
 		defaultAttemptWindow,
 		defaultMaxEntries,
@@ -48,6 +53,7 @@ func NewLoginLimiter() *LoginLimiter {
 
 func newLoginLimiter(
 	maxAttempts int,
+	ipMaxAttempts int,
 	lockDuration time.Duration,
 	attemptWindow time.Duration,
 	maxEntries int,
@@ -56,6 +62,7 @@ func newLoginLimiter(
 	return &LoginLimiter{
 		attempts:      make(map[string]*loginAttempt),
 		maxAttempts:   maxAttempts,
+		ipMaxAttempts: ipMaxAttempts,
 		lockDuration:  lockDuration,
 		attemptWindow: attemptWindow,
 		maxEntries:    maxEntries,
@@ -63,48 +70,93 @@ func newLoginLimiter(
 	}
 }
 
-func loginKey(username string) string {
-	return strings.TrimSpace(username)
+func usernameKey(username string) string {
+	return "user:" + strings.TrimSpace(username)
 }
 
-// Check reports whether the username is currently in cooldown and, if so, the
-// remaining duration. It does not consume an attempt.
-func (l *LoginLimiter) Check(username string) (bool, time.Duration) {
-	key := loginKey(username)
-	if key == "" {
-		return false, 0
+func clientIPKey(clientIP string) string {
+	ip := strings.TrimSpace(clientIP)
+	if ip == "" {
+		return ""
 	}
+	return "ip:" + ip
+}
 
+// Check reports whether the username or client IP is currently in cooldown. It
+// does not consume an attempt. Both scopes are checked because the limiter
+// protects individual accounts and source networks.
+func (l *LoginLimiter) Check(username, clientIP string) (bool, time.Duration) {
+	keys := []string{usernameKey(username), clientIPKey(clientIP)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
-	entry, ok := l.attempts[key]
-	if !ok {
-		return false, 0
+	var maxRetry time.Duration
+	locked := false
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		entry, ok := l.attempts[key]
+		if !ok {
+			continue
+		}
+		if entry.lockedUntil.After(now) {
+			locked = true
+			remaining := entry.lockedUntil.Sub(now)
+			if remaining > maxRetry {
+				maxRetry = remaining
+			}
+			continue
+		}
+		if !entry.lockedUntil.IsZero() || now.Sub(entry.lastAttempt) >= l.attemptWindow {
+			delete(l.attempts, key)
+		}
 	}
-	if entry.lockedUntil.After(now) {
-		return true, entry.lockedUntil.Sub(now)
-	}
-	if !entry.lockedUntil.IsZero() || now.Sub(entry.lastAttempt) >= l.attemptWindow {
-		delete(l.attempts, key)
-	}
-	return false, 0
+	return locked, maxRetry
 }
 
-// RecordFailure increments the failure count and starts the cooldown when the
-// threshold is reached. remaining is the number of attempts left before the
-// cooldown; it is zero when the account has just been locked.
-func (l *LoginLimiter) RecordFailure(username string) (locked bool, retryAfter time.Duration, remaining int) {
-	key := loginKey(username)
-	if key == "" {
-		return false, 0, l.maxAttempts
-	}
-
+// RecordFailure increments both the username and client-IP failure buckets and
+// starts a cooldown when either threshold is reached. remaining is the lower
+// number of attempts left in either bucket; it is zero when just locked.
+func (l *LoginLimiter) RecordFailure(username, clientIP string) (locked bool, retryAfter time.Duration, remaining int) {
+	keys := []string{usernameKey(username), clientIPKey(clientIP)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
+	remaining = l.maxAttempts
+	locked = false
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		keyLocked, keyRetry, left := l.recordFailureForKeyLocked(key, now, l.maxAttemptsForKey(key))
+		if keyLocked {
+			locked = true
+			if keyRetry > retryAfter {
+				retryAfter = keyRetry
+			}
+			continue
+		}
+		if !keyLocked && left < remaining {
+			remaining = left
+		}
+	}
+	if locked {
+		return true, retryAfter, 0
+	}
+	return false, 0, remaining
+}
+
+func (l *LoginLimiter) maxAttemptsForKey(key string) int {
+	if strings.HasPrefix(key, "ip:") {
+		return l.ipMaxAttempts
+	}
+	return l.maxAttempts
+}
+
+func (l *LoginLimiter) recordFailureForKeyLocked(key string, now time.Time, maxAttempts int) (bool, time.Duration, int) {
 	entry, exists := l.attempts[key]
 	if !exists {
 		l.evictIfNeededLocked(now)
@@ -114,7 +166,6 @@ func (l *LoginLimiter) RecordFailure(username string) (locked bool, retryAfter t
 		if entry.lockedUntil.After(now) {
 			return true, entry.lockedUntil.Sub(now), 0
 		}
-		// A cooldown elapsed; begin a clean window after it.
 		entry.failures = 0
 		entry.lockedUntil = time.Time{}
 	}
@@ -122,25 +173,24 @@ func (l *LoginLimiter) RecordFailure(username string) (locked bool, retryAfter t
 	if now.Sub(entry.lastAttempt) >= l.attemptWindow {
 		entry.failures = 0
 	}
-
 	entry.failures++
 	entry.lastAttempt = now
-	if entry.failures >= l.maxAttempts {
+	if entry.failures >= maxAttempts {
 		entry.lockedUntil = now.Add(l.lockDuration)
 		return true, l.lockDuration, 0
 	}
-	return false, 0, l.maxAttempts - entry.failures
+	return false, 0, maxAttempts - entry.failures
 }
 
-// Reset clears the state for a successful login.
-func (l *LoginLimiter) Reset(username string) {
-	key := loginKey(username)
-	if key == "" {
-		return
-	}
+// Reset clears both buckets after a successful login.
+func (l *LoginLimiter) Reset(username, clientIP string) {
 	l.mu.Lock()
-	delete(l.attempts, key)
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	for _, key := range []string{usernameKey(username), clientIPKey(clientIP)} {
+		if key != "" {
+			delete(l.attempts, key)
+		}
+	}
 }
 
 // evictIfNeededLocked bounds memory when attackers submit many random

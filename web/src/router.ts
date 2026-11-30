@@ -34,6 +34,12 @@ const router = createRouter({
           meta: { title: '常用指令库', subtitle: '为不同操作系统沉淀可复用的 Shell 指令' },
         },
         {
+          path: 'credentials',
+          name: 'credentials',
+          component: () => import('@/views/Credentials.vue'),
+          meta: { title: '凭据库', subtitle: '集中管理可复用的加密密码与 SSH 密钥' },
+        },
+        {
           path: 'users',
           name: 'users',
           component: () => import('@/views/Users.vue'),

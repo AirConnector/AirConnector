@@ -23,9 +23,10 @@ import (
 const maxEditableFileSize = 5 * 1024 * 1024
 
 type SFTPHandler struct {
-	DB   *sql.DB
-	SSH  *service.SSHClient
-	Pool *service.SFTPPool
+	DB        *sql.DB
+	SSH       *service.SSHClient
+	Pool      *service.SFTPPool
+	Transfers *service.ServerTransferManager
 }
 
 type fileEntry struct {

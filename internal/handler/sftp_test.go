@@ -120,3 +120,51 @@ func TestNormalizeCommandRequest(t *testing.T) {
 		t.Fatal("expected invalid OS name to fail")
 	}
 }
+
+func TestArchivePathValidation(t *testing.T) {
+	for _, item := range []string{"file.txt", "my app", "目录", "a.tar.gz"} {
+		if err := validateArchiveItem(item); err != nil {
+			t.Fatalf("%q should be valid: %v", item, err)
+		}
+	}
+	for _, item := range []string{"", ".", "..", "../etc/passwd", "a/b", `a\b`, "-rf", "bad\x00name", "line\nbreak"} {
+		if err := validateArchiveItem(item); err == nil {
+			t.Fatalf("%q should be rejected", item)
+		}
+	}
+}
+
+func TestCleanRemoteAbsolute(t *testing.T) {
+	cases := map[string]string{
+		"/home/user":        "/home/user",
+		"/home/user/../app": "/home/app",
+		"/":                 "/",
+	}
+	for input, want := range cases {
+		got, err := cleanRemoteAbsolute(input, "path")
+		if err != nil {
+			t.Fatalf("%q: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("%q -> %q, want %q", input, got, want)
+		}
+	}
+	for _, input := range []string{"", "relative/path", "/tmp/a\nb", "/tmp/a\x00b"} {
+		if _, err := cleanRemoteAbsolute(input, "path"); err == nil {
+			t.Fatalf("%q should be rejected", input)
+		}
+	}
+}
+
+func TestChmodModePattern(t *testing.T) {
+	for _, mode := range []string{"755", "0755", "000", "0777"} {
+		if !chmodModePattern.MatchString(mode) {
+			t.Fatalf("%q should be valid", mode)
+		}
+	}
+	for _, mode := range []string{"", "75", "999", "0o755", "7777", "07555"} {
+		if chmodModePattern.MatchString(mode) {
+			t.Fatalf("%q should be invalid", mode)
+		}
+	}
+}

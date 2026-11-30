@@ -28,6 +28,7 @@ type wsControl struct {
 	Cols    int    `json:"cols,omitempty"`
 	Rows    int    `json:"rows,omitempty"`
 	Message string `json:"message,omitempty"`
+	Enabled bool   `json:"enabled,omitempty"`
 }
 
 func (h *WSSSHHandler) Connect(c *gin.Context) {
@@ -162,6 +163,10 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 		go pump(stderr)
 	}
 
+	metricsToggle := make(chan bool, 4)
+	go runSSHKeepalive(ctx, cancel, sshClient, writeText, closeWS)
+	go runSSHMetrics(ctx, sshClient, metricsToggle, writeText)
+
 	// Probing uses a separate session and is invisible in the interactive PTY.
 	go func() {
 		info, probeErr := service.ProbeOS(sshClient)
@@ -218,6 +223,11 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 				_ = session.WindowChange(newRows, newCols)
 			case "ping":
 				_ = writeText(wsControl{Type: "pong"})
+			case "metrics_toggle":
+				select {
+				case metricsToggle <- control.Enabled:
+				default:
+				}
 			}
 		}
 	}
@@ -237,4 +247,75 @@ func clamp(value, minimum, maximum int) int {
 		return maximum
 	}
 	return value
+}
+
+func runSSHKeepalive(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	client *ssh.Client,
+	writeText func(any) error,
+	closeWS func(websocket.StatusCode, string),
+) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := service.SendKeepalive(client, 10*time.Second); err != nil {
+				failures++
+				if failures >= 3 {
+					_ = writeText(wsControl{Type: "error", Message: "SSH 连接已断开"})
+					cancel()
+					closeWS(websocket.StatusAbnormalClosure, "ssh keepalive failed")
+					_ = client.Close()
+					return
+				}
+				continue
+			}
+			failures = 0
+		}
+	}
+}
+
+func runSSHMetrics(
+	ctx context.Context,
+	client *ssh.Client,
+	toggle <-chan bool,
+	writeText func(any) error,
+) {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	enabled := false
+	collect := func() {
+		if !enabled {
+			return
+		}
+		info, err := service.CollectMetrics(ctx, client)
+		if err != nil {
+			return
+		}
+		_ = writeText(gin.H{
+			"type":         "metrics",
+			"load":         info.Load,
+			"mem_used_mb":  info.MemUsedMB,
+			"mem_total_mb": info.MemTotalMB,
+			"disk_percent": info.DiskPercent,
+		})
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case value := <-toggle:
+			enabled = value
+			if enabled {
+				collect()
+			}
+		case <-ticker.C:
+			collect()
+		}
+	}
 }

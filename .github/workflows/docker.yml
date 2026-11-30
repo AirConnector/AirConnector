@@ -71,6 +71,11 @@ jobs:
             org.opencontainers.image.url=https://github.com/AirConnector/AirConnector
             org.opencontainers.image.documentation=https://github.com/AirConnector/AirConnector/blob/main/README.md
 
+      - name: Prepare build metadata
+        id: buildmeta
+        shell: bash
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@v6
@@ -83,6 +88,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.buildmeta.outputs.build_time }}
           provenance: true
           sbom: true
 

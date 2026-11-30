@@ -39,7 +39,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	if locked, retryAfter := h.Limiter.Check(req.Username); locked {
+	clientIP := c.ClientIP()
+	if locked, retryAfter := h.Limiter.Check(req.Username, clientIP); locked {
 		writeLoginCooldown(c, retryAfter)
 		return
 	}
@@ -51,7 +52,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		FROM users WHERE username = ?`, req.Username,
 	).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)) != nil {
-		locked, retryAfter, remaining := h.Limiter.RecordFailure(req.Username)
+		locked, retryAfter, remaining := h.Limiter.RecordFailure(req.Username, clientIP)
 		if locked {
 			writeLoginCooldown(c, retryAfter)
 			return
@@ -64,7 +65,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	h.Limiter.Reset(req.Username)
+	h.Limiter.Reset(req.Username, clientIP)
 	if disabled != 0 {
 		writeError(c, http.StatusForbidden, "该账号已被禁用")
 		return

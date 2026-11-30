@@ -16,6 +16,8 @@ import { commandsApi, type CommandScope } from '@/api/commands'
 import { apiError } from '@/api/client'
 import { osLabel, osPresets, targetLabel, versionsFor } from '@/utils/osPresets'
 import type { CommandItem } from '@/types'
+import CommandParamsDialog from './CommandParamsDialog.vue'
+import { parseCommandTemplate } from '@/utils/commandTemplate'
 
 const props = defineProps<{
   osName: string
@@ -36,6 +38,9 @@ const errorMessage = ref('')
 const search = ref('')
 const selectedId = ref<number | null>(null)
 const executing = ref(false)
+const paramsOpen = ref(false)
+const parameterContent = ref('')
+const parameterTitle = ref('')
 const filterOpen = ref(false)
 const manualFilter = ref(false)
 const effectiveOS = ref(props.osName)
@@ -115,11 +120,26 @@ function chooseCommand(command: CommandItem) {
 
 function executeSelected() {
   if (!selectedCommand.value) return
+  const parsed = parseCommandTemplate(selectedCommand.value.content)
+  if (parsed.parameters.length > 0) {
+    parameterContent.value = selectedCommand.value.content
+    parameterTitle.value = selectedCommand.value.title
+    paramsOpen.value = true
+    return
+  }
+  runCommand(selectedCommand.value.content)
+}
+
+function runCommand(content: string) {
   executing.value = true
-  emit('execute', selectedCommand.value.content)
+  emit('execute', content)
   window.setTimeout(() => {
     executing.value = false
   }, 650)
+}
+
+function confirmParameters(command: string) {
+  runCommand(command)
 }
 
 function toggleFilter() {
@@ -377,6 +397,13 @@ defineExpose({ refresh: load })
           在终端中执行
         </el-button>
       </div>
+
+      <CommandParamsDialog
+        v-model="paramsOpen"
+        :content="parameterContent"
+        :command-title="parameterTitle"
+        @confirm="confirmParameters"
+      />
 
       <footer class="sidebar-footer">
         <span class="footer-system">{{ detectedLabel }}</span>

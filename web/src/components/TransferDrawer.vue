@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Close, Delete, Download, Upload } from '@element-plus/icons-vue'
+import { Box, Close, Connection, Delete, Download, Upload } from '@element-plus/icons-vue'
 import { useTransferStore } from '@/stores/transferQueue'
 import { formatBytes, formatPercent } from '@/utils/format'
 import type { TransferTask } from '@/types'
@@ -14,7 +14,7 @@ const transfers = useTransferStore()
 
 const tasks = computed(() => transfers.tasksForHost(props.hostId))
 const activeCount = computed(
-  () => tasks.value.filter((task) => ['queued', 'uploading', 'downloading'].includes(task.status)).length,
+  () => tasks.value.filter((task) => ['queued', 'uploading', 'downloading', 'transferring'].includes(task.status)).length,
 )
 const finished = computed(() => tasks.value.filter((task) => ['done', 'error', 'canceled'].includes(task.status)).length)
 
@@ -22,6 +22,7 @@ const statusLabels: Record<string, string> = {
   queued: '等待中',
   uploading: '上传中',
   downloading: '下载中',
+  transferring: '传输中',
   done: '已完成',
   error: '失败',
   canceled: '已取消',
@@ -33,11 +34,23 @@ function progress(task: TransferTask): number {
 }
 
 function isActive(task: TransferTask): boolean {
-  return ['uploading', 'downloading'].includes(task.status)
+  return ['uploading', 'downloading', 'transferring'].includes(task.status)
 }
 
 function isFinished(task: TransferTask): boolean {
   return ['done', 'error', 'canceled'].includes(task.status)
+}
+
+function taskIcon(task: TransferTask) {
+  if (task.direction === 'server') return Connection
+  if (task.direction === 'archive') return Box
+  return task.direction === 'upload' ? Upload : Download
+}
+
+function directionLabel(task: TransferTask) {
+  if (task.direction === 'server') return '跨服直传'
+  if (task.direction === 'archive') return '打包下载'
+  return task.direction === 'upload' ? '上传' : '下载'
 }
 </script>
 
@@ -69,7 +82,7 @@ function isFinished(task: TransferTask): boolean {
 
         <article v-for="task in tasks" v-else :key="task.id" class="transfer-item" :class="task.status">
           <div class="task-icon">
-            <el-icon><component :is="task.direction === 'upload' ? Upload : Download" /></el-icon>
+            <el-icon><component :is="taskIcon(task)" /></el-icon>
           </div>
           <div class="task-main">
             <div class="task-top">
@@ -83,7 +96,10 @@ function isFinished(task: TransferTask): boolean {
               <span class="progress-value mono">{{ progress(task) }}%</span>
             </div>
             <div class="task-meta">
-              <span class="direction">{{ task.direction === 'upload' ? '上传至' : '下载自' }} {{ task.hostName }}</span>
+              <span class="direction">
+                <template v-if="task.direction === 'server'">跨服直传 · {{ task.hostName }} → {{ task.destHostName }}</template>
+                <template v-else>{{ directionLabel(task) }} · {{ task.hostName }}</template>
+              </span>
               <span class="task-size mono">{{ formatBytes(task.loaded) }} / {{ formatBytes(task.total) }}</span>
             </div>
             <div v-if="task.error" class="task-error" :title="task.error">{{ task.error }}</div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"log"
@@ -23,6 +24,7 @@ import (
 	appcrypto "airconnector/internal/crypto"
 	"airconnector/internal/db"
 	"airconnector/internal/handler"
+	"airconnector/internal/maintenance"
 	"airconnector/internal/middleware"
 	"airconnector/internal/service"
 )
@@ -30,7 +32,81 @@ import (
 //go:embed all:webdist
 var embeddedWeb embed.FS
 
+// These values are replaced in release builds with -ldflags.
+var (
+	version   = "dev"
+	commit    = "unknown"
+	buildTime = "unknown"
+)
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "-v", "version":
+			fmt.Printf("AirConnector %s\ncommit: %s\nbuilt: %s\n", version, commit, buildTime)
+			return
+		case "rotate-key":
+			runRotateKey(os.Args[2:])
+			return
+		case "--help", "-h", "help":
+			printUsage()
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+			printUsage()
+			os.Exit(2)
+		}
+	}
+	runServer()
+}
+
+func printUsage() {
+	fmt.Println(`AirConnector - lightweight WebSSH and SFTP manager
+
+Usage:
+  airconnector                           Start the HTTP server
+  airconnector --version                 Print version, commit and build time
+  airconnector rotate-key --old=KEY --new=KEY [--db=/data/webssh.db]
+                                         Re-encrypt all credential columns with a new master key`)
+}
+
+func runRotateKey(args []string) {
+	flags := flag.NewFlagSet("rotate-key", flag.ContinueOnError)
+	oldKeyRaw := flags.String("old", "", "old master key (64 hex characters or 32-byte base64)")
+	newKeyRaw := flags.String("new", "", "new master key (64 hex characters or 32-byte base64)")
+	dbPath := flags.String("db", "", "SQLite database path (defaults to APP_DB_PATH or ./data/webssh.db)")
+	flags.SetOutput(os.Stderr)
+	if err := flags.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	if *oldKeyRaw == "" || *newKeyRaw == "" {
+		flags.Usage()
+		os.Exit(2)
+	}
+	oldKey, err := config.DecodeMasterKey(*oldKeyRaw)
+	if err != nil {
+		log.Fatalf("rotate-key: invalid --old: %v", err)
+	}
+	newKey, err := config.DecodeMasterKey(*newKeyRaw)
+	if err != nil {
+		log.Fatalf("rotate-key: invalid --new: %v", err)
+	}
+	if *dbPath == "" {
+		*dbPath = strings.TrimSpace(os.Getenv("APP_DB_PATH"))
+		if *dbPath == "" {
+			*dbPath = "./data/webssh.db"
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	result, err := maintenance.RotateMasterKey(ctx, *dbPath, oldKey, newKey)
+	if err != nil {
+		log.Fatalf("rotate-key failed, transaction rolled back: %v", err)
+	}
+	fmt.Printf("Master key rotation complete: %d host rows, %d credential rows\n", result.Hosts, result.Credentials)
+}
+
+func runServer() {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("AirConnector configuration error: %v", err)
@@ -65,15 +141,23 @@ func main() {
 	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
 	defer sftpPool.Close()
 
+	transferManager := service.NewServerTransferManager(sftpPool)
+
 	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter}
 	userHandler := &handler.UserHandler{DB: database}
 	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
+	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
 	commandHandler := &handler.CommandHandler{DB: database}
 	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient}
-	sftpHandler := &handler.SFTPHandler{DB: database, SSH: sshClient, Pool: sftpPool}
+	sftpHandler := &handler.SFTPHandler{DB: database, SSH: sshClient, Pool: sftpPool, Transfers: transferManager}
+	adminHandler := &handler.AdminHandler{
+		DB:   database,
+		Info: handler.VersionInfo{Version: version, Commit: commit, BuildTime: buildTime},
+	}
 
 	router, err := buildRouter(
-		authHandler, userHandler, hostHandler, commandHandler, wsHandler, sftpHandler,
+		authHandler, userHandler, hostHandler, credentialHandler, commandHandler,
+		wsHandler, sftpHandler, adminHandler, cfg.TrustedProxies,
 		&middleware.Auth{DB: database, JWT: jwtManager},
 	)
 	if err != nil {
@@ -111,15 +195,26 @@ func buildRouter(
 	authHandler *handler.AuthHandler,
 	userHandler *handler.UserHandler,
 	hostHandler *handler.HostHandler,
+	credentialHandler *handler.CredentialHandler,
 	commandHandler *handler.CommandHandler,
 	wsHandler *handler.WSSSHHandler,
 	sftpHandler *handler.SFTPHandler,
+	adminHandler *handler.AdminHandler,
+	trustedProxies []string,
 	authMiddleware *middleware.Auth,
 ) (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
-	_ = router.SetTrustedProxies(nil)
+	var proxyErr error
+	if len(trustedProxies) == 0 {
+		proxyErr = router.SetTrustedProxies(nil)
+	} else {
+		proxyErr = router.SetTrustedProxies(trustedProxies)
+	}
+	if proxyErr != nil {
+		return nil, fmt.Errorf("invalid APP_TRUSTED_PROXIES: %w", proxyErr)
+	}
 	router.Use(gin.Recovery())
 	router.Use(middleware.SecurityHeaders())
 	router.Use(accessLogger())
@@ -147,11 +242,21 @@ func buildRouter(
 
 		private.GET("/hosts", hostHandler.List)
 		private.GET("/hosts/groups", hostHandler.Groups)
+		private.POST("/hosts/import-ssh-config", hostHandler.ImportSSHConfig)
+		private.POST("/hosts/ping", hostHandler.Ping)
 		private.POST("/hosts", hostHandler.Create)
 		private.GET("/hosts/:id", hostHandler.Get)
 		private.PUT("/hosts/:id", hostHandler.Update)
 		private.DELETE("/hosts/:id", hostHandler.Delete)
 		private.POST("/hosts/:id/test", hostHandler.Test)
+		private.POST("/hosts/:id/deploy-key", credentialHandler.DeployKey)
+
+		private.GET("/credentials", credentialHandler.List)
+		private.POST("/credentials", credentialHandler.Create)
+		private.POST("/credentials/generate-key", credentialHandler.GenerateKey)
+		private.GET("/credentials/:id/public-key", credentialHandler.PublicKey)
+		private.PUT("/credentials/:id", credentialHandler.Update)
+		private.DELETE("/credentials/:id", credentialHandler.Delete)
 
 		private.GET("/commands", commandHandler.List)
 		private.GET("/commands/match", commandHandler.Match)
@@ -167,6 +272,12 @@ func buildRouter(
 		private.PUT("/sftp/:hostId/write", sftpHandler.Write)
 		private.POST("/sftp/:hostId/upload", sftpHandler.Upload)
 		private.GET("/sftp/:hostId/download", sftpHandler.Download)
+		private.POST("/sftp/:hostId/archive-download", sftpHandler.ArchiveDownload)
+		private.POST("/sftp/:hostId/extract", sftpHandler.Extract)
+		private.POST("/sftp/:hostId/chmod", sftpHandler.Chmod)
+		private.POST("/sftp/transfer", sftpHandler.StartServerTransfer)
+		private.GET("/sftp/transfer/:taskId", sftpHandler.GetServerTransfer)
+		private.POST("/sftp/transfer/:taskId/cancel", sftpHandler.CancelServerTransfer)
 
 		private.GET("/ws/ssh/:hostId", wsHandler.Connect)
 
@@ -178,6 +289,13 @@ func buildRouter(
 			admin.PUT("/:id", userHandler.Update)
 			admin.POST("/:id/password", userHandler.ResetPassword)
 			admin.DELETE("/:id", userHandler.Delete)
+		}
+
+		systemAdmin := private.Group("/admin")
+		systemAdmin.Use(middleware.RequireAdmin())
+		{
+			systemAdmin.GET("/version", adminHandler.Version)
+			systemAdmin.GET("/backup", adminHandler.Backup)
 		}
 	}
 

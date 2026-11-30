@@ -1,0 +1,130 @@
+import type { ITheme } from '@xterm/xterm'
+
+export type TerminalThemeName = 'default-dark' | 'one-dark' | 'solarized-dark' | 'dracula'
+
+export interface TerminalThemeOption {
+  id: TerminalThemeName
+  label: string
+  description: string
+  theme: ITheme
+}
+
+export const terminalThemes: TerminalThemeOption[] = [
+  {
+    id: 'default-dark',
+    label: 'Default Dark',
+    description: 'AirConnector 深海绿',
+    theme: {
+      background: '#08131f',
+      foreground: '#d3e5ec',
+      cursor: '#2ed3b6',
+      cursorAccent: '#08131f',
+      selectionBackground: '#1d6c6888',
+      selectionForeground: '#f5fffd',
+      black: '#132637',
+      red: '#e56b74',
+      green: '#4fd0a5',
+      yellow: '#ecc56a',
+      blue: '#6ea8e8',
+      magenta: '#b89aec',
+      cyan: '#4dc8d8',
+      white: '#c8dbe5',
+      brightBlack: '#587386',
+      brightRed: '#f1848c',
+      brightGreen: '#71e2ba',
+      brightYellow: '#f5d987',
+      brightBlue: '#8fbdf2',
+      brightMagenta: '#ccb4f6',
+      brightCyan: '#73dce9',
+      brightWhite: '#f0f9fd',
+    },
+  },
+  {
+    id: 'one-dark',
+    label: 'OneDark',
+    description: 'Atom One Dark',
+    theme: {
+      background: '#282c34',
+      foreground: '#abb2bf',
+      cursor: '#528bff',
+      cursorAccent: '#282c34',
+      selectionBackground: '#3e4451',
+      black: '#1e2127',
+      red: '#e06c75',
+      green: '#98c379',
+      yellow: '#d19a66',
+      blue: '#61afef',
+      magenta: '#c678dd',
+      cyan: '#56b6c2',
+      white: '#abb2bf',
+      brightBlack: '#5c6370',
+      brightRed: '#e06c75',
+      brightGreen: '#98c379',
+      brightYellow: '#d19a66',
+      brightBlue: '#61afef',
+      brightMagenta: '#c678dd',
+      brightCyan: '#56b6c2',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'solarized-dark',
+    label: 'Solarized Dark',
+    description: '低对比度护眼',
+    theme: {
+      background: '#002b36',
+      foreground: '#839496',
+      cursor: '#93a1a1',
+      cursorAccent: '#002b36',
+      selectionBackground: '#073642',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#586e75',
+      brightRed: '#cb4b16',
+      brightGreen: '#586e75',
+      brightYellow: '#657b83',
+      brightBlue: '#839496',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1',
+      brightWhite: '#fdf6e3',
+    },
+  },
+  {
+    id: 'dracula',
+    label: 'Dracula',
+    description: '高对比霓虹紫',
+    theme: {
+      background: '#282a36',
+      foreground: '#f8f8f2',
+      cursor: '#f8f8f2',
+      cursorAccent: '#282a36',
+      selectionBackground: '#44475a',
+      black: '#21222c',
+      red: '#ff5555',
+      green: '#50fa7b',
+      yellow: '#f1fa8c',
+      blue: '#bd93f9',
+      magenta: '#ff79c6',
+      cyan: '#8be9fd',
+      white: '#f8f8f2',
+      brightBlack: '#6272a4',
+      brightRed: '#ff6e6e',
+      brightGreen: '#69ff94',
+      brightYellow: '#ffffa5',
+      brightBlue: '#d6acff',
+      brightMagenta: '#ff92df',
+      brightCyan: '#a4ffff',
+      brightWhite: '#ffffff',
+    },
+  },
+]
+
+export function getTerminalTheme(id: TerminalThemeName): ITheme {
+  return (terminalThemes.find((item) => item.id === id) || terminalThemes[0]).theme
+}

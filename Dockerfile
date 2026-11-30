@@ -23,6 +23,9 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS go-builder
 
 ARG TARGETOS
 ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -36,7 +39,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-       go build -trimpath -ldflags="-s -w" -o /out/airconnector .
+       go build -trimpath \
+         -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
+         -o /out/airconnector .
 
 # -----------------------------------------------------------------------------
 # Runtime: a small, non-root image with persistent SQLite storage.
@@ -58,6 +63,7 @@ COPY --from=go-builder /out/airconnector /usr/local/bin/airconnector
 WORKDIR /app
 ENV APP_LISTEN_ADDR=:8080 \
     APP_DB_PATH=/data/webssh.db \
+    APP_TRUSTED_PROXIES= \
     TZ=UTC
 
 EXPOSE 8080

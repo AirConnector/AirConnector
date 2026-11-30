@@ -3,33 +3,57 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
-import { Connection, RefreshRight } from '@element-plus/icons-vue'
+import { SearchAddon } from '@xterm/addon-search'
+import {
+  ArrowDown,
+  ArrowUp,
+  Close,
+  Connection,
+  DataAnalysis,
+  RefreshRight,
+  Search,
+} from '@element-plus/icons-vue'
 import { getToken } from '@/api/client'
+import { useTerminalPrefsStore } from '@/stores/terminalPrefs'
 import { copyText, readClipboard } from '@/utils/clipboard'
-import { displayHost } from '@/utils/format'
-import type { Host, OSInfo } from '@/types'
+import { displayHost, formatBytes } from '@/utils/format'
+import type { Host, OSInfo, TerminalMetrics } from '@/types'
 
 const props = defineProps<{
   host: Host
   visible: boolean
+  broadcast?: boolean
 }>()
 
 const emit = defineEmits<{
   osInfo: [info: OSInfo]
   status: [status: ConnectionStatus]
+  data: [data: string]
+  focus: []
 }>()
 
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
 type ToastState = { text: string; error: boolean } | null
 
+const prefs = useTerminalPrefsStore()
 const container = ref<HTMLDivElement>()
+const searchInput = ref<HTMLInputElement>()
 const status = ref<ConnectionStatus>('connecting')
 const statusMessage = ref('正在建立 SSH 连接…')
 const toast = ref<ToastState>(null)
 const reconnectNonce = ref(0)
+const searchOpen = ref(false)
+const searchTerm = ref('')
+const searchCaseSensitive = ref(false)
+const searchRegex = ref(false)
+const searchResults = ref('')
+const metrics = ref<TerminalMetrics | null>(null)
+const metricsEnabled = ref(localStorage.getItem('airconnector.metrics.enabled') !== '0')
+const pageVisible = ref(!document.hidden)
 
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
+let searchAddon: SearchAddon | null = null
 let socket: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
 let fitFrame = 0
@@ -52,8 +76,24 @@ const statusText = computed(() => {
   }
 })
 
-const showOverlay = computed(() => status.value === 'error' || status.value === 'disconnected')
+const showReconnectBar = computed(() => status.value === 'error' || status.value === 'disconnected')
 const endpoint = computed(() => displayHost(props.host.host, props.host.port))
+const memPercent = computed(() => {
+  if (!metrics.value || !metrics.value.mem_total_mb) return 0
+  return Math.round((metrics.value.mem_used_mb / metrics.value.mem_total_mb) * 100)
+})
+
+function loadTone(value: number): string {
+  if (value >= 2) return 'danger'
+  if (value >= 1) return 'warn'
+  return 'ok'
+}
+
+function percentTone(value: number): string {
+  if (value >= 90) return 'danger'
+  if (value >= 75) return 'warn'
+  return 'ok'
+}
 
 function writeSystemMessage(message: string, color = '33') {
   terminal?.write(`\r\n\x1b[${color}m[AirConnector] ${message}\x1b[0m\r\n`)
@@ -91,9 +131,17 @@ function scheduleFit() {
   })
 }
 
+function sendControl(payload: Record<string, unknown>) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload))
+}
+
 function sendResize() {
-  if (!socket || socket.readyState !== WebSocket.OPEN || !terminal) return
-  socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
+  if (!terminal) return
+  sendControl({ type: 'resize', cols: terminal.cols, rows: terminal.rows })
+}
+
+function sendMetricsToggle(enabled: boolean) {
+  sendControl({ type: 'metrics_toggle', enabled })
 }
 
 function sendInput(data: string) {
@@ -133,6 +181,7 @@ function connect() {
     setStatus('connected', 'SSH 会话已建立')
     terminal?.focus()
     sendResize()
+    sendMetricsToggle(props.visible && pageVisible.value && metricsEnabled.value)
     window.clearInterval(pingTimer)
     pingTimer = window.setInterval(() => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }))
@@ -153,6 +202,10 @@ function connect() {
         os_name?: string
         os_version?: string
         pretty_name?: string
+        load?: number[]
+        mem_used_mb?: number
+        mem_total_mb?: number
+        disk_percent?: number
       }
       if (message.type === 'os_info' && message.os_name) {
         emit('osInfo', {
@@ -160,6 +213,13 @@ function connect() {
           os_version: message.os_version || '',
           pretty_name: message.pretty_name || '',
         })
+      } else if (message.type === 'metrics') {
+        metrics.value = {
+          load: message.load || [],
+          mem_used_mb: Number(message.mem_used_mb || 0),
+          mem_total_mb: Number(message.mem_total_mb || 0),
+          disk_percent: Number(message.disk_percent || 0),
+        }
       } else if (message.type === 'error') {
         const text = message.message || 'SSH 连接失败'
         setStatus('error', text)
@@ -183,6 +243,7 @@ function connect() {
   current.onclose = () => {
     if (socket !== current) return
     window.clearInterval(pingTimer)
+    metrics.value = null
     if (manualClose) return
     if (status.value !== 'error' && status.value !== 'disconnected') {
       setStatus('disconnected', hasConnected ? 'SSH 会话已断开' : '无法连接到 SSH 服务')
@@ -192,14 +253,17 @@ function connect() {
 }
 
 function reconnect() {
+  if (!terminal || status.value === 'connecting') return
   reconnectNonce.value++
-  if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
-    writeSystemMessage('正在重新建立 SSH 会话…', '36')
-    connect()
-    return
-  }
-  socket.close()
-  window.setTimeout(connect, 120)
+  socket?.close()
+  socket = null
+  terminal.reset()
+  terminal.write(
+    '\x1b[2J\x1b[H\x1b[38;2;46;211;182m╭──────────────────────────────────────────────╮\x1b[0m\r\n' +
+      `\x1b[38;2;46;211;182m│\x1b[0m  \x1b[38;2;200;225;236m正在重新连接 ${props.host.name}\x1b[0m\r\n` +
+      '\x1b[38;2;46;211;182m╰──────────────────────────────────────────────╯\x1b[0m\r\n\r\n',
+  )
+  connect()
 }
 
 async function copySelection(silent = false) {
@@ -238,6 +302,69 @@ function onContextMenu(event: MouseEvent) {
   void pasteClipboard()
 }
 
+function notifyFocus() {
+  emit('focus')
+}
+
+function searchOptions() {
+  return {
+    caseSensitive: searchCaseSensitive.value,
+    regex: searchRegex.value,
+    decorations: {
+      matchBackground: '#4e4520',
+      matchBorder: '#d8b85f',
+      matchOverviewRuler: '#d8b85f',
+      activeMatchBackground: '#8d712c',
+      activeMatchBorder: '#ffe08a',
+      activeMatchColorOverviewRuler: '#ffe08a',
+    },
+  }
+}
+
+function performSearch(backward = false) {
+  if (!searchAddon) return
+  if (!searchTerm.value) {
+    searchAddon.clearDecorations()
+    searchResults.value = ''
+    return
+  }
+  try {
+    if (backward) searchAddon.findPrevious(searchTerm.value, searchOptions())
+    else searchAddon.findNext(searchTerm.value, searchOptions())
+  } catch {
+    searchResults.value = '正则无效'
+  }
+}
+
+function toggleSearch() {
+  searchOpen.value = !searchOpen.value
+  if (searchOpen.value) {
+    const selected = terminal?.getSelection()
+    if (selected) searchTerm.value = selected
+    nextTick(() => {
+      searchInput.value?.focus()
+      searchInput.value?.select()
+      if (searchTerm.value) performSearch()
+    })
+  } else {
+    closeSearch()
+  }
+}
+
+function closeSearch() {
+  searchOpen.value = false
+  searchAddon?.clearDecorations()
+  searchResults.value = ''
+  terminal?.focus()
+}
+
+function toggleMetrics() {
+  metricsEnabled.value = !metricsEnabled.value
+  localStorage.setItem('airconnector.metrics.enabled', metricsEnabled.value ? '1' : '0')
+  if (!metricsEnabled.value) metrics.value = null
+  sendMetricsToggle(metricsEnabled.value && props.visible && pageVisible.value)
+}
+
 function attachTerminalEvents() {
   if (!terminal) return
   terminal.attachCustomKeyEventHandler((event) => {
@@ -253,15 +380,32 @@ function attachTerminalEvents() {
       void pasteClipboard()
       return false
     }
+    if (modifier && event.shiftKey && event.code === 'KeyF') {
+      event.preventDefault()
+      toggleSearch()
+      return false
+    }
+    if (event.key === 'Escape' && searchOpen.value) {
+      event.preventDefault()
+      closeSearch()
+      return false
+    }
     return true
   })
+}
+
+function applyPrefs() {
+  if (!terminal) return
+  terminal.options.fontSize = prefs.fontSize
+  terminal.options.theme = { ...prefs.theme }
+  scheduleFit()
 }
 
 function createTerminal() {
   if (!container.value) return
   terminal = new Terminal({
     fontFamily: '"JetBrains Mono", "SFMono-Regular", "Cascadia Code", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", Menlo, Consolas, monospace',
-    fontSize: 13,
+    fontSize: prefs.fontSize,
     lineHeight: 1.22,
     letterSpacing: 0,
     cursorBlink: true,
@@ -269,46 +413,32 @@ function createTerminal() {
     cursorWidth: 2,
     scrollback: 8000,
     allowTransparency: true,
+    allowProposedApi: true,
     macOptionIsMeta: true,
     rightClickSelectsWord: false,
-    theme: {
-      background: '#08131f',
-      foreground: '#d3e5ec',
-      cursor: '#2ed3b6',
-      cursorAccent: '#08131f',
-      selectionBackground: '#1d6c6888',
-      selectionForeground: '#f5fffd',
-      black: '#132637',
-      red: '#e56b74',
-      green: '#4fd0a5',
-      yellow: '#ecc56a',
-      blue: '#6ea8e8',
-      magenta: '#b89aec',
-      cyan: '#4dc8d8',
-      white: '#c8dbe5',
-      brightBlack: '#587386',
-      brightRed: '#f1848c',
-      brightGreen: '#71e2ba',
-      brightYellow: '#f5d987',
-      brightBlue: '#8fbdf2',
-      brightMagenta: '#ccb4f6',
-      brightCyan: '#73dce9',
-      brightWhite: '#f0f9fd',
-    },
+    theme: { ...prefs.theme },
   })
 
   fitAddon = new FitAddon()
+  searchAddon = new SearchAddon()
   terminal.loadAddon(fitAddon)
+  terminal.loadAddon(searchAddon)
   terminal.loadAddon(
     new WebLinksAddon((event, uri) => {
       event.preventDefault()
       window.open(uri, '_blank', 'noopener,noreferrer')
     }),
   )
+  searchAddon.onDidChangeResults(({ resultIndex, resultCount }) => {
+    searchResults.value = resultCount > 0 ? (resultIndex >= 0 ? `${resultIndex + 1}/${resultCount}` : `${resultCount}+`) : '0/0'
+  })
   terminal.open(container.value)
   attachTerminalEvents()
 
-  terminal.onData((data) => sendInput(data))
+  terminal.onData((data) => {
+    if (props.broadcast) emit('data', data)
+    else sendInput(data)
+  })
   terminal.onResize(() => sendResize())
 
   terminal.write(
@@ -328,21 +458,37 @@ function createTerminal() {
 watch(
   () => props.visible,
   (visible) => {
+    sendMetricsToggle(visible && pageVisible.value && metricsEnabled.value)
     if (!visible) return
     scheduleFit()
     setTimeout(scheduleFit, 80)
   },
 )
 
+watch(pageVisible, (visible) => {
+  sendMetricsToggle(visible && props.visible && metricsEnabled.value)
+})
+
+function onVisibilityChange() {
+  pageVisible.value = !document.hidden
+}
+
+
 watch(
   () => props.host.id,
   () => reconnect(),
+)
+
+watch(
+  [() => prefs.fontSize, () => prefs.themeName],
+  () => applyPrefs(),
 )
 
 onMounted(() => {
   createTerminal()
   void document.fonts?.ready.then(() => scheduleFit())
   window.addEventListener('focus', scheduleFit)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
@@ -351,12 +497,15 @@ onBeforeUnmount(() => {
   window.clearTimeout(toastTimer)
   cancelAnimationFrame(fitFrame)
   window.removeEventListener('focus', scheduleFit)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   resizeObserver?.disconnect()
+  sendMetricsToggle(false)
   socket?.close()
   terminal?.dispose()
   socket = null
   terminal = null
   fitAddon = null
+  searchAddon = null
 })
 
 defineExpose({
@@ -366,6 +515,9 @@ defineExpose({
     terminal?.focus()
     sendInput(`${normalized}\r`)
   },
+  sendRaw(data: string) {
+    sendInput(data)
+  },
   focus() {
     terminal?.focus()
   },
@@ -374,26 +526,112 @@ defineExpose({
 })
 </script>
 
+
 <template>
-  <div class="terminal-shell">
-    <div ref="container" class="terminal-host" @mouseup="onMouseUp" @contextmenu="onContextMenu" />
+  <div class="terminal-shell" :class="{ 'broadcasting': broadcast }">
+    <Transition name="reconnect-bar">
+      <div v-if="showReconnectBar" class="reconnect-bar">
+        <span class="reconnect-icon"><el-icon><Connection /></el-icon></span>
+        <div class="reconnect-copy">
+          <strong>{{ status === 'error' ? 'SSH 连接异常' : 'SSH 会话已断开' }}</strong>
+          <span>{{ statusMessage || '目标主机或网络不可用' }}</span>
+        </div>
+        <button type="button" class="reconnect-action" @click="reconnect">
+          <el-icon><RefreshRight /></el-icon>
+          一键重连
+        </button>
+      </div>
+    </Transition>
+
+    <Transition name="search-panel">
+      <div
+        v-if="searchOpen"
+        class="terminal-search"
+        @mousedown.stop
+        @click.stop
+        @keydown.esc.stop.prevent="closeSearch"
+      >
+        <el-icon class="search-leading"><Search /></el-icon>
+        <input
+          ref="searchInput"
+          v-model="searchTerm"
+          class="search-input"
+          type="text"
+          placeholder="搜索终端历史"
+          autocomplete="off"
+          spellcheck="false"
+          @input="performSearch()"
+          @keydown.enter.prevent="performSearch($event.shiftKey)"
+          @keydown.esc.prevent="closeSearch"
+        />
+        <span class="search-count">{{ searchResults }}</span>
+        <button
+          type="button"
+          class="search-option"
+          :class="{ active: searchCaseSensitive }"
+          title="区分大小写"
+          @click="searchCaseSensitive = !searchCaseSensitive; performSearch()"
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          class="search-option mono"
+          :class="{ active: searchRegex }"
+          title="使用正则表达式"
+          @click="searchRegex = !searchRegex; performSearch()"
+        >
+          .*
+        </button>
+        <span class="search-divider" />
+        <button type="button" class="search-nav" title="上一个" @click="performSearch(true)">
+          <el-icon><ArrowUp /></el-icon>
+        </button>
+        <button type="button" class="search-nav" title="下一个" @click="performSearch(false)">
+          <el-icon><ArrowDown /></el-icon>
+        </button>
+        <button type="button" class="search-close" title="关闭搜索" @click="closeSearch">
+          <el-icon><Close /></el-icon>
+        </button>
+      </div>
+    </Transition>
+
+    <div
+      ref="container"
+      class="terminal-host"
+      @mouseup="onMouseUp"
+      @contextmenu="onContextMenu"
+      @mousedown="notifyFocus"
+      @focusin="notifyFocus"
+    />
 
     <Transition name="toast">
       <div v-if="toast" class="term-toast" :class="{ error: toast.error }">{{ toast.text }}</div>
     </Transition>
 
-    <Transition name="overlay">
-      <div v-if="showOverlay" class="disconnect-overlay">
-        <div class="overlay-card">
-          <div class="overlay-icon" :class="{ error: status === 'error' }">
-            <el-icon><Connection /></el-icon>
-          </div>
-          <strong>{{ status === 'error' ? 'SSH 连接失败' : '会话已断开' }}</strong>
-          <p>{{ statusMessage || '目标主机或网络不可用' }}</p>
-          <el-button type="primary" :icon="RefreshRight" size="small" @click="reconnect">重新连接</el-button>
-        </div>
-      </div>
-    </Transition>
+    <div v-if="metricsEnabled" class="metrics-strip">
+      <span class="metrics-label"><i /> METRICS</span>
+      <span class="metric" :class="loadTone(metrics?.load?.[0] || 0)">
+        <b>LOAD</b>
+        <span v-if="metrics?.load?.length" class="mono">
+          {{ metrics.load.map((item) => item.toFixed(2)).join(' / ') }}
+        </span>
+        <span v-else class="mono">—</span>
+      </span>
+      <span class="metric" :class="percentTone(memPercent)">
+        <b>MEM</b>
+        <span class="mono">
+          {{ metrics ? `${formatBytes(metrics.mem_used_mb * 1024 * 1024)} / ${formatBytes(metrics.mem_total_mb * 1024 * 1024)}` : '—' }}
+        </span>
+      </span>
+      <span class="metric" :class="percentTone(metrics?.disk_percent || 0)">
+        <b>DISK</b>
+        <span class="mono">{{ metrics ? `${metrics.disk_percent}%` : '—' }}</span>
+      </span>
+      <button type="button" class="metrics-hide" title="隐藏状态条" @click="toggleMetrics">
+        <el-icon><Close /></el-icon>
+      </button>
+    </div>
 
     <footer class="terminal-status">
       <div class="status-left">
@@ -405,7 +643,18 @@ defineExpose({
         <span class="session-user">{{ host.username }}</span>
       </div>
       <div class="status-right">
-        <span class="shortcut-hint"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd> 粘贴</span>
+        <span class="shortcut-hint"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd> 搜索</span>
+        <span class="status-divider" />
+        <button
+          type="button"
+          class="metrics-toggle"
+          :class="{ active: metricsEnabled }"
+          :title="metricsEnabled ? '隐藏状态监控' : '显示状态监控'"
+          @click="toggleMetrics"
+        >
+          <el-icon><DataAnalysis /></el-icon>
+          {{ metricsEnabled ? '监控开启' : '监控' }}
+        </button>
         <span class="status-divider" />
         <span>选中即复制 · 右键粘贴</span>
         <span class="reconnect-index mono" :title="`重连次数 ${reconnectNonce}`">ssh</span>
@@ -551,7 +800,7 @@ kbd {
 .term-toast {
   position: absolute;
   left: 18px;
-  bottom: 48px;
+  bottom: 66px;
   z-index: 5;
   padding: 8px 12px;
   border-radius: 7px;
@@ -569,60 +818,278 @@ kbd {
   color: #f2adb2;
 }
 
-.disconnect-overlay {
+.reconnect-bar {
   position: absolute;
-  inset: 0 0 33px;
-  z-index: 4;
+  z-index: 7;
+  top: 9px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: min(560px, calc(100% - 28px));
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 145, 90, 0.32);
+  background: rgba(31, 27, 22, 0.96);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(10px);
+}
+
+.reconnect-icon {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(5, 15, 25, 0.58);
-  backdrop-filter: blur(2.5px);
+  border-radius: 6px;
+  background: rgba(239, 145, 90, 0.12);
+  color: #eea36d;
+  font-size: 12px;
 }
 
-.overlay-card {
-  width: min(330px, 82%);
-  padding: 24px;
+.reconnect-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reconnect-copy strong {
+  color: #e8d4c1;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.reconnect-copy span {
+  color: #927d6d;
+  font-size: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reconnect-action {
+  flex: 0 0 auto;
+  height: 25px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(239, 157, 100, 0.35);
+  background: rgba(239, 145, 90, 0.12);
+  color: #edb184;
+  font-size: 8.5px;
+  cursor: pointer;
+}
+
+.reconnect-action:hover {
+  background: rgba(239, 145, 90, 0.2);
+  color: #ffd2ae;
+}
+
+.terminal-search {
+  position: absolute;
+  z-index: 8;
+  top: 9px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 31px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  border: 1px solid #254458;
+  background: rgba(10, 27, 40, 0.97);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+.search-leading {
+  color: #5f8297;
+  font-size: 11px;
+}
+
+.search-input {
+  width: 165px;
+  height: 25px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #c9e0e9;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.search-input::placeholder {
+  color: #4d6c80;
+}
+
+.search-count {
+  min-width: 28px;
+  color: #5b7d91;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
   text-align: center;
-  border-radius: 13px;
-  border: 1px solid rgba(126, 166, 190, 0.18);
-  background: rgba(10, 25, 38, 0.94);
-  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.4);
 }
 
-.overlay-icon {
-  width: 42px;
-  height: 42px;
-  margin: 0 auto 12px;
-  display: flex;
+.search-option,
+.search-nav,
+.search-close {
+  height: 22px;
+  min-width: 22px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 11px;
-  background: rgba(46, 211, 182, 0.09);
-  border: 1px solid rgba(46, 211, 182, 0.18);
-  color: #3bd2b8;
-  font-size: 19px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #658196;
+  font-size: 9px;
+  cursor: pointer;
 }
 
-.overlay-icon.error {
-  background: rgba(239, 108, 116, 0.09);
-  border-color: rgba(239, 108, 116, 0.18);
-  color: #ef7c83;
+.search-option.mono {
+  font-family: var(--font-mono);
+  font-size: 8px;
 }
 
-.overlay-card strong {
-  display: block;
-  color: #e5f2f7;
-  font-size: 13px;
-  font-weight: 650;
+.search-option:hover,
+.search-nav:hover,
+.search-close:hover {
+  background: #153145;
+  color: #a6c7d5;
 }
 
-.overlay-card p {
-  margin: 7px 0 15px;
-  color: #7893a5;
-  font-size: 10.5px;
-  line-height: 1.6;
-  word-break: break-word;
+.search-option.active {
+  background: rgba(46, 211, 182, 0.12);
+  color: #54d5bd;
+}
+
+.search-divider {
+  width: 1px;
+  height: 13px;
+  background: #1d394b;
+  margin: 0 2px;
+}
+
+.search-close {
+  color: #866b70;
+}
+
+.search-close:hover {
+  background: #39252a;
+  color: #e4949b;
+}
+
+.metrics-strip {
+  height: 25px;
+  flex: 0 0 25px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  border-top: 1px solid #10283a;
+  background: #08141f;
+  color: #58778b;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  user-select: none;
+}
+
+.metrics-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #3f6272;
+  font-size: 6.5px;
+  letter-spacing: 0.08em;
+}
+
+.metrics-label i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #2bb79c;
+}
+
+.metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.metric b {
+  color: #466578;
+  font-size: 6.5px;
+  font-weight: 500;
+}
+
+.metric.ok {
+  color: #5f9d92;
+}
+
+.metric.warn {
+  color: #c49b57;
+}
+
+.metric.danger {
+  color: #dc737a;
+}
+
+.metrics-hide {
+  margin-left: auto;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #4e6b7e;
+  cursor: pointer;
+  font-size: 8px;
+}
+
+.metrics-hide:hover {
+  background: #142c3b;
+  color: #8fb0c0;
+}
+
+.metrics-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #5b788b;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  cursor: pointer;
+}
+
+.metrics-toggle:hover {
+  background: #112939;
+  color: #8fb1c1;
+}
+
+.metrics-toggle.active {
+  color: #4ea998;
+}
+
+.broadcasting {
+  border-color: rgba(236, 181, 82, 0.6);
+  box-shadow:
+    0 0 0 1px rgba(236, 181, 82, 0.14),
+    0 18px 48px rgba(7, 19, 31, 0.15);
 }
 
 .toast-enter-active,
@@ -636,24 +1103,53 @@ kbd {
   transform: translateY(5px);
 }
 
-.overlay-enter-active,
-.overlay-leave-active {
-  transition: opacity 0.16s ease;
+.reconnect-bar-enter-active,
+.reconnect-bar-leave-active,
+.search-panel-enter-active,
+.search-panel-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
-.overlay-enter-from,
-.overlay-leave-to {
+.reconnect-bar-enter-from,
+.reconnect-bar-leave-to {
   opacity: 0;
+  transform: translate(-50%, -5px);
+}
+
+.search-panel-enter-from,
+.search-panel-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 @media (max-width: 700px) {
   .status-right .shortcut-hint,
-  .status-right .status-divider {
+  .status-right > .status-divider,
+  .status-right > span:not(.reconnect-index) {
     display: none;
   }
 
   .terminal-host {
     padding: 8px 7px 4px 9px;
+  }
+
+  .metrics-strip {
+    gap: 8px;
+    font-size: 6.5px;
+  }
+
+  .metric b {
+    display: none;
+  }
+
+  .terminal-search {
+    right: 6px;
+    left: 6px;
+  }
+
+  .search-input {
+    flex: 1;
+    width: auto;
   }
 }
 </style>

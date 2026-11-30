@@ -24,6 +24,8 @@ export interface Host {
   has_password: boolean
   has_private_key: boolean
   has_passphrase: boolean
+  credential_id: number | null
+  credential_name: string
   os_name: string
   os_version: string
   remark: string
@@ -41,6 +43,7 @@ export interface HostPayload {
   password: string
   private_key: string
   passphrase: string
+  credential_id: number | null
   os_name: string
   os_version: string
   remark: string
@@ -114,8 +117,8 @@ export interface OSInfo {
   pretty_name: string
 }
 
-export type TransferDirection = 'upload' | 'download'
-export type TransferStatus = 'queued' | 'uploading' | 'downloading' | 'done' | 'error' | 'canceled'
+export type TransferDirection = 'upload' | 'download' | 'archive' | 'server'
+export type TransferStatus = 'queued' | 'uploading' | 'downloading' | 'transferring' | 'done' | 'error' | 'canceled'
 
 export interface TransferTask {
   id: string
@@ -130,6 +133,69 @@ export interface TransferTask {
   relativePath?: string
   targetDir?: string
   remotePath?: string
+  sourceHostId?: number
+  destHostId?: number
+  destHostName?: string
+  destDir?: string
   file?: File
   controller?: AbortController
+}
+
+export interface Credential {
+  id: number
+  name: string
+  auth_type: 'password' | 'key'
+  has_password: boolean
+  has_private_key: boolean
+  has_passphrase: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface CredentialPayload {
+  name: string
+  auth_type: 'password' | 'key'
+  password: string
+  private_key: string
+  passphrase: string
+}
+
+export interface GeneratedKeyResponse {
+  credential: Credential
+  public_key: string
+}
+
+export interface SSHConfigImportHost {
+  name: string
+  host: string
+  port: number
+  username: string
+}
+
+export interface HostPingResult {
+  host_id: number
+  online: boolean
+  latency_ms: number
+  error?: string
+}
+
+export interface ServerTransfer {
+  id: string
+  source_host_id: number
+  dest_host_id: number
+  source_path: string
+  dest_dir: string
+  status: 'running' | 'done' | 'error' | 'canceled'
+  loaded_bytes: number
+  total_bytes: number
+  error?: string
+  started_at: string
+  finished_at?: string
+}
+
+export interface TerminalMetrics {
+  load: [number, number, number] | number[]
+  mem_used_mb: number
+  mem_total_mb: number
+  disk_percent: number
 }

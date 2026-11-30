@@ -79,6 +79,20 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    auth_type TEXT NOT NULL CHECK (auth_type IN ('password', 'key')),
+    encrypted_password TEXT DEFAULT '',
+    encrypted_private_key TEXT DEFAULT '',
+    encrypted_passphrase TEXT DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_credentials_user_id ON credentials(user_id);
+
 CREATE TABLE IF NOT EXISTS hosts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -91,6 +105,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     encrypted_password TEXT DEFAULT '',
     encrypted_private_key TEXT DEFAULT '',
     encrypted_passphrase TEXT DEFAULT '',
+    credential_id INTEGER DEFAULT NULL REFERENCES credentials(id) ON DELETE SET NULL,
     os_name TEXT DEFAULT '',
     os_version TEXT DEFAULT '',
     remark TEXT DEFAULT '',
@@ -125,6 +140,56 @@ CREATE INDEX IF NOT EXISTS idx_cmd_targets_match ON command_os_targets(os_name, 
 `
 	if _, err := database.Exec(ddl); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
+	}
+
+	// Existing databases predate the credential vault. ALTER TABLE is not
+	// idempotent, so inspect table_info before adding the column.
+	if err := ensureColumn(
+		database,
+		"hosts",
+		"credential_id",
+		"INTEGER DEFAULT NULL REFERENCES credentials(id) ON DELETE SET NULL",
+	); err != nil {
+		return err
+	}
+	if _, err := database.Exec("CREATE INDEX IF NOT EXISTS idx_hosts_credential_id ON hosts(credential_id)"); err != nil {
+		return fmt.Errorf("create credential index: %w", err)
+	}
+	return nil
+}
+
+func ensureColumn(database *sql.DB, table, column, definition string) error {
+	rows, err := database.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read %s columns: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := database.Exec(
+		"ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition,
+	); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, column, err)
 	}
 	return nil
 }

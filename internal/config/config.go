@@ -13,12 +13,13 @@ import (
 
 // Config contains the process-level settings required by the application.
 type Config struct {
-	MasterKey     []byte
-	JWTSecret     []byte
-	ListenAddr    string
-	DBPath        string
-	InitAdminUser string
-	InitAdminPass string
+	MasterKey      []byte
+	JWTSecret      []byte
+	ListenAddr     string
+	DBPath         string
+	InitAdminUser  string
+	InitAdminPass  string
+	TrustedProxies []string
 }
 
 // Load reads and validates all environment configuration. It intentionally
@@ -35,11 +36,12 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		MasterKey:     masterKey,
-		ListenAddr:    envOr("APP_LISTEN_ADDR", ":8080"),
-		DBPath:        envOr("APP_DB_PATH", "./data/webssh.db"),
-		InitAdminUser: envOr("APP_INIT_ADMIN_USER", "admin"),
-		InitAdminPass: os.Getenv("APP_INIT_ADMIN_PASS"),
+		MasterKey:      masterKey,
+		ListenAddr:     envOr("APP_LISTEN_ADDR", ":8080"),
+		DBPath:         envOr("APP_DB_PATH", "./data/webssh.db"),
+		InitAdminUser:  envOr("APP_INIT_ADMIN_USER", "admin"),
+		InitAdminPass:  os.Getenv("APP_INIT_ADMIN_PASS"),
+		TrustedProxies: parseList(os.Getenv("APP_TRUSTED_PROXIES")),
 	}
 
 	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {
@@ -51,6 +53,12 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// DecodeMasterKey validates and decodes a 32-byte master key from the
+// supported 64-character hex or base64 representations.
+func DecodeMasterKey(value string) ([]byte, error) {
+	return decodeMasterKey(strings.TrimSpace(value))
 }
 
 func decodeMasterKey(value string) ([]byte, error) {
@@ -82,4 +90,15 @@ func envOr(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func parseList(value string) []string {
+	items := make([]string, 0)
+	for _, item := range strings.Split(value, ",") {
+		item = strings.TrimSpace(item)
+		if item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }

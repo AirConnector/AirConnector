@@ -29,28 +29,104 @@ type OSInfo struct {
 
 func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 	var h model.Host
+	var credentialID sql.NullInt64
 	err := s.DB.QueryRow(`
-		SELECT id, user_id, name, group_name, host, port, username, auth_type,
-		       encrypted_password, encrypted_private_key, encrypted_passphrase,
-		       os_name, os_version, remark, created_at, updated_at
-		FROM hosts WHERE id = ? AND user_id = ?`, hostID, userID,
+		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
+		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
+		       h.credential_id, COALESCE(c.name, ''),
+		       h.os_name, h.os_version, h.remark, h.created_at, h.updated_at
+		FROM hosts h
+		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
+		WHERE h.id = ? AND h.user_id = ?`, hostID, userID,
 	).Scan(
 		&h.ID, &h.UserID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&h.EncryptedPassword, &h.EncryptedPK, &h.EncryptedPass,
+		&credentialID, &h.CredentialName,
 		&h.OSName, &h.OSVersion, &h.Remark, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		return model.Host{}, err
 	}
+	if credentialID.Valid {
+		id := credentialID.Int64
+		h.CredentialID = &id
+	}
 	return h, nil
+}
+
+func (s *SSHClient) LoadCredential(userID, credentialID int64) (model.Credential, error) {
+	var credential model.Credential
+	err := s.DB.QueryRow(`
+		SELECT id, user_id, name, auth_type, encrypted_password,
+		       encrypted_private_key, encrypted_passphrase, created_at, updated_at
+		FROM credentials WHERE id = ? AND user_id = ?`, credentialID, userID,
+	).Scan(
+		&credential.ID, &credential.UserID, &credential.Name, &credential.AuthType,
+		&credential.EncryptedPassword, &credential.EncryptedPK, &credential.EncryptedPass,
+		&credential.CreatedAt, &credential.UpdatedAt,
+	)
+	return credential, err
+}
+
+// EffectiveAuthType returns the authentication type that will actually be used
+// for a host, taking a bound vault credential into account.
+func (s *SSHClient) EffectiveAuthType(userID int64, h model.Host) (string, error) {
+	if h.CredentialID == nil {
+		return h.AuthType, nil
+	}
+	credential, err := s.LoadCredential(userID, *h.CredentialID)
+	if err != nil {
+		return "", err
+	}
+	return credential.AuthType, nil
+}
+
+// SignerFromCredential decrypts and parses a key credential.
+func (s *SSHClient) SignerFromCredential(credential model.Credential) (ssh.Signer, error) {
+	privateKey, err := s.Cipher.Decrypt(credential.EncryptedPK)
+	if err != nil {
+		return nil, fmt.Errorf("解密私钥失败: %w", err)
+	}
+	if strings.TrimSpace(privateKey) == "" {
+		return nil, errors.New("凭据未保存私钥")
+	}
+	passphrase, err := s.Cipher.Decrypt(credential.EncryptedPass)
+	if err != nil {
+		return nil, fmt.Errorf("解密私钥口令失败: %w", err)
+	}
+	var signer ssh.Signer
+	if passphrase != "" {
+		signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(privateKey), []byte(passphrase))
+	} else {
+		signer, err = ssh.ParsePrivateKey([]byte(privateKey))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("解析 SSH 私钥失败: %w", err)
+	}
+	return signer, nil
 }
 
 func (s *SSHClient) authMethods(h model.Host) ([]ssh.AuthMethod, error) {
 	methods := make([]ssh.AuthMethod, 0, 2)
 
-	switch h.AuthType {
+	authType := h.AuthType
+	encryptedPassword := h.EncryptedPassword
+	encryptedPrivateKey := h.EncryptedPK
+	encryptedPassphrase := h.EncryptedPass
+	if h.CredentialID != nil {
+		credential, err := s.LoadCredential(h.UserID, *h.CredentialID)
+		if err != nil {
+			return nil, fmt.Errorf("读取凭据库失败: %w", err)
+		}
+		authType = credential.AuthType
+		encryptedPassword = credential.EncryptedPassword
+		encryptedPrivateKey = credential.EncryptedPK
+		encryptedPassphrase = credential.EncryptedPass
+	}
+
+	switch authType {
 	case "password":
-		password, err := s.Cipher.Decrypt(h.EncryptedPassword)
+		password, err := s.Cipher.Decrypt(encryptedPassword)
 		if err != nil {
 			return nil, fmt.Errorf("解密主机密码失败: %w", err)
 		}
@@ -66,14 +142,14 @@ func (s *SSHClient) authMethods(h model.Host) ([]ssh.AuthMethod, error) {
 			return answers, nil
 		}))
 	case "key":
-		privateKey, err := s.Cipher.Decrypt(h.EncryptedPK)
+		privateKey, err := s.Cipher.Decrypt(encryptedPrivateKey)
 		if err != nil {
 			return nil, fmt.Errorf("解密私钥失败: %w", err)
 		}
 		if strings.TrimSpace(privateKey) == "" {
 			return nil, errors.New("该主机未保存私钥")
 		}
-		passphrase, err := s.Cipher.Decrypt(h.EncryptedPass)
+		passphrase, err := s.Cipher.Decrypt(encryptedPassphrase)
 		if err != nil {
 			return nil, fmt.Errorf("解密私钥口令失败: %w", err)
 		}
@@ -89,7 +165,7 @@ func (s *SSHClient) authMethods(h model.Host) ([]ssh.AuthMethod, error) {
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	default:
-		return nil, fmt.Errorf("不支持的身份验证类型: %s", h.AuthType)
+		return nil, fmt.Errorf("不支持的身份验证类型: %s", authType)
 	}
 	return methods, nil
 }

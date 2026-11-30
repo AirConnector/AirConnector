@@ -156,7 +156,7 @@ onBeforeUnmount(() => {
           <div>
             <strong>登录已暂时冷却</strong>
             <p>
-              用户 <b>{{ lockedUsername }}</b> 连续失败 3 次，请在
+              账号 <b>{{ lockedUsername }}</b> 或当前网络登录尝试过多，请在
               <span class="lockout-time">{{ lockoutCountdown }}</span> 后重试。
             </p>
           </div>

@@ -57,6 +57,7 @@ func TestLoginCooldownAfterThreeFailures(t *testing.T) {
 	login := func(username, password string) (*httptest.ResponseRecorder, map[string]any) {
 		body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 		request := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+		request.RemoteAddr = "192.0.2.10:12345"
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
@@ -134,6 +135,7 @@ func TestSuccessfulLoginResetsFailureCounter(t *testing.T) {
 	login := func(password string) (int, map[string]any) {
 		body, _ := json.Marshal(map[string]string{"username": "alice", "password": password})
 		request := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+		request.RemoteAddr = "192.0.2.10:12345"
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)

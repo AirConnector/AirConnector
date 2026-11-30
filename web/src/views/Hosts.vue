@@ -16,26 +16,36 @@ import {
   Plus,
   Refresh,
   Search,
+  Upload,
   VideoPlay,
 } from '@element-plus/icons-vue'
 import { hostsApi } from '@/api/hosts'
+import { credentialsApi } from '@/api/credentials'
 import { apiError } from '@/api/client'
 import { useTabsStore } from '@/stores/tabs'
 import { displayHost, formatDate, relativeTime } from '@/utils/format'
 import HostDialog from '@/components/HostDialog.vue'
-import type { Host } from '@/types'
+import ImportSSHConfigDialog from '@/components/ImportSSHConfigDialog.vue'
+import DeployKeyDialog from '@/components/DeployKeyDialog.vue'
+import type { Credential, Host, HostPingResult } from '@/types'
 
 const router = useRouter()
 const tabsStore = useTabsStore()
 const loading = ref(false)
 const hosts = ref<Host[]>([])
 const groups = ref<{ name: string; count: number }[]>([])
+const credentials = ref<Credential[]>([])
 const search = ref('')
 const groupFilter = ref('')
 const dialogOpen = ref(false)
 const editingHost = ref<Host | null>(null)
 const testingId = ref<number | null>(null)
 const compact = ref(window.matchMedia('(max-width: 900px)').matches)
+const importOpen = ref(false)
+const deployOpen = ref(false)
+const deployTarget = ref<Host | null>(null)
+const pinging = ref(false)
+const pingResults = ref<Record<number, HostPingResult>>({})
 
 const groupNames = computed(() => groups.value.map((group) => group.name))
 const filteredHosts = computed(() => {
@@ -63,9 +73,14 @@ const stats = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [hostList, groupList] = await Promise.all([hostsApi.list(), hostsApi.groups()])
+    const [hostList, groupList, credentialList] = await Promise.all([
+      hostsApi.list(),
+      hostsApi.groups(),
+      credentialsApi.list(),
+    ])
     hosts.value = hostList
     groups.value = groupList
+    credentials.value = credentialList
   } catch (error) {
     ElMessage.error(apiError(error))
   } finally {
@@ -78,7 +93,41 @@ function handleHostAction(command: string, host: Host) {
   if (command === 'sftp') connect(host, 'sftp')
   if (command === 'test') void testConnection(host)
   if (command === 'edit') openEdit(host)
+  if (command === 'deploy-key') openDeploy(host)
   if (command === 'delete') void removeHost(host)
+}
+
+function openDeploy(host: Host) {
+  deployTarget.value = host
+  deployOpen.value = true
+}
+
+async function pingHosts() {
+  if (!filteredHosts.value.length) {
+    ElMessage.warning('当前没有可测活的主机')
+    return
+  }
+  pinging.value = true
+  try {
+    const results = await hostsApi.ping(filteredHosts.value.map((host) => host.id))
+    const next = { ...pingResults.value }
+    results.forEach((result) => {
+      next[result.host_id] = result
+    })
+    pingResults.value = next
+    const online = results.filter((item) => item.online).length
+    ElMessage.success(`端口测活完成：${online}/${results.length} 台在线`)
+  } catch (error) {
+    ElMessage.error(apiError(error))
+  } finally {
+    pinging.value = false
+  }
+}
+
+function pingTitle(hostId: number): string {
+  const result = pingResults.value[hostId]
+  if (!result) return '尚未测活'
+  return result.online ? `在线 · ${result.latency_ms} ms` : `离线${result.error ? ` · ${result.error}` : ''}`
 }
 
 function updateCompact() {
@@ -183,6 +232,8 @@ onBeforeUnmount(() => {
             <el-option v-for="group in groups" :key="group.name" :label="`${group.name} (${group.count})`" :value="group.name" />
           </el-select>
           <el-button :icon="Refresh" circle :loading="loading" title="刷新" @click="load" />
+          <el-button :icon="Connection" :loading="pinging" @click="pingHosts">端口测活</el-button>
+          <el-button :icon="Upload" @click="importOpen = true">导入 SSH Config</el-button>
           <el-button type="primary" :icon="Plus" @click="openCreate">添加主机</el-button>
         </div>
       </div>
@@ -207,9 +258,16 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column v-if="!compact" label="连接地址" min-width="190">
           <template #default="{ row }">
-            <div class="endpoint">
-              <span class="endpoint-dot" />
+            <div class="endpoint" :title="pingTitle(row.id)">
+              <span
+                class="endpoint-dot"
+                :class="{
+                  online: pingResults[row.id]?.online,
+                  offline: pingResults[row.id] && !pingResults[row.id].online,
+                }"
+              />
               <span class="mono">{{ displayHost(row.host, row.port) }}</span>
+              <span v-if="pingResults[row.id]?.online" class="ping-latency mono">{{ pingResults[row.id].latency_ms }}ms</span>
             </div>
             <div class="subline mono">{{ row.username }}</div>
           </template>
@@ -225,7 +283,13 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column v-if="!compact" label="认证" width="105">
           <template #default="{ row }">
-            <span class="chip" :class="row.auth_type === 'key' ? 'amber' : 'teal'">
+            <el-tooltip v-if="row.credential_id" :content="`凭据库：${row.credential_name}`" placement="top">
+              <span class="chip blue">
+                <el-icon><Key /></el-icon>
+                凭据库
+              </span>
+            </el-tooltip>
+            <span v-else class="chip" :class="row.auth_type === 'key' ? 'amber' : 'teal'">
               <el-icon><component :is="row.auth_type === 'key' ? Key : Lock" /></el-icon>
               {{ row.auth_type === 'key' ? '密钥' : '密码' }}
             </span>
@@ -236,7 +300,7 @@ onBeforeUnmount(() => {
             <span class="subline" :title="formatDate(row.updated_at)">{{ relativeTime(row.updated_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" :width="compact ? 112 : 254" fixed="right">
+        <el-table-column label="操作" :width="compact ? 112 : 286" fixed="right">
           <template #default="{ row }">
             <div v-if="!compact" class="row-actions">
               <el-button class="connect-btn" type="primary" size="small" :icon="VideoPlay" @click="connect(row)">终端</el-button>
@@ -251,6 +315,9 @@ onBeforeUnmount(() => {
                   :loading="testingId === row.id"
                   @click="testConnection(row)"
                 />
+              </el-tooltip>
+              <el-tooltip v-if="row.auth_type === 'password'" content="部署公钥" placement="top">
+                <el-button size="small" :icon="Key" circle @click="openDeploy(row)" />
               </el-tooltip>
               <el-tooltip content="编辑" placement="top">
                 <el-button size="small" :icon="Edit" circle @click="openEdit(row)" />
@@ -269,6 +336,7 @@ onBeforeUnmount(() => {
                   <el-dropdown-menu>
                     <el-dropdown-item command="sftp"><el-icon><Files /></el-icon>SFTP 文件</el-dropdown-item>
                     <el-dropdown-item command="test"><el-icon><Connection /></el-icon>测试连接</el-dropdown-item>
+                    <el-dropdown-item v-if="row.auth_type === 'password'" command="deploy-key"><el-icon><Key /></el-icon>部署公钥</el-dropdown-item>
                     <el-dropdown-item command="edit"><el-icon><Edit /></el-icon>编辑主机</el-dropdown-item>
                     <el-dropdown-item command="delete" divided><el-icon><Delete /></el-icon>删除</el-dropdown-item>
                   </el-dropdown-menu>
@@ -297,7 +365,9 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <HostDialog v-model="dialogOpen" :host="editingHost" :groups="groupNames" @saved="onSaved" />
+    <HostDialog v-model="dialogOpen" :host="editingHost" :groups="groupNames" :credentials="credentials" @saved="onSaved" />
+    <ImportSSHConfigDialog v-model="importOpen" :credentials="credentials" :groups="groupNames" @imported="onSaved" />
+    <DeployKeyDialog v-model="deployOpen" :host="deployTarget" :credentials="credentials" @deployed="onSaved" />
   </div>
 </template>
 
@@ -553,8 +623,24 @@ onBeforeUnmount(() => {
 .endpoint-dot {
   width: 5px;
   height: 5px;
+  flex: 0 0 5px;
   border-radius: 50%;
-  background: #62c5b4;
+  background: #c3ccd5;
+}
+
+.endpoint-dot.online {
+  background: #2bb79c;
+  box-shadow: 0 0 0 2px rgba(43, 183, 156, 0.1);
+}
+
+.endpoint-dot.offline {
+  background: #db6770;
+  box-shadow: 0 0 0 2px rgba(219, 103, 112, 0.1);
+}
+
+.ping-latency {
+  color: #8fa49f;
+  font-size: 8px;
 }
 
 .subline {

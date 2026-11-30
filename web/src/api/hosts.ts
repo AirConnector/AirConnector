@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { Host, HostGroup, HostPayload, OSInfo } from '@/types'
+import type { Host, HostGroup, HostPayload, HostPingResult, OSInfo, SSHConfigImportHost } from '@/types'
 
 export const hostsApi = {
   async list() {
@@ -30,6 +30,14 @@ export const hostsApi = {
     const { data } = await api.post<{ ok: boolean; message: string; os_info: OSInfo | null }>(`/hosts/${id}/test`, null, {
       timeout: 25_000,
     })
+    return data
+  },
+  async importSSHConfig(content: string) {
+    const { data } = await api.post<{ hosts: SSHConfigImportHost[] }>('/hosts/import-ssh-config', { content })
+    return data.hosts
+  },
+  async ping(hostIds: number[]) {
+    const { data } = await api.post<HostPingResult[]>('/hosts/ping', { host_ids: hostIds }, { timeout: 15_000 })
     return data
   },
 }

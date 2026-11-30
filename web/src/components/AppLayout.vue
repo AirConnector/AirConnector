@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, Close, Collection, Connection, Cpu, Menu, Monitor, Setting, SwitchButton, UserFilled } from '@element-plus/icons-vue'
+import { ArrowDown, Close, Collection, Connection, Cpu, Download, Key, Menu, Monitor, Setting, SwitchButton, UserFilled } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTabsStore } from '@/stores/tabs'
+import { adminApi, type VersionInfo } from '@/api/admin'
+import { ElMessage } from 'element-plus'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
 const route = useRoute()
@@ -12,6 +14,8 @@ const auth = useAuthStore()
 const tabsStore = useTabsStore()
 const sidebarOpen = ref(false)
 const passwordOpen = ref(false)
+const versionInfo = ref<VersionInfo | null>(null)
+const backingUp = ref(false)
 
 interface NavItem {
   path: string
@@ -26,6 +30,7 @@ const navItems = computed<NavItem[]>(() => {
     { path: '/hosts', label: '主机资产', en: 'HOSTS', icon: Monitor },
     { path: '/workspace', label: '终端工作区', en: 'WORKSPACE', icon: Cpu, badge: tabsStore.tabs.length },
     { path: '/commands', label: '常用指令库', en: 'COMMANDS', icon: Collection },
+    { path: '/credentials', label: '凭据库', en: 'CREDENTIALS', icon: Key },
   ]
   if (auth.isAdmin) {
     items.push({ path: '/users', label: '用户管理', en: 'USERS', icon: UserFilled })
@@ -54,10 +59,42 @@ function logout() {
   void router.replace('/login')
 }
 
-function handleAccount(command: string) {
+async function handleAccount(command: string) {
   if (command === 'password') passwordOpen.value = true
+  if (command === 'backup') await downloadBackup()
   if (command === 'logout') logout()
 }
+
+async function downloadBackup() {
+  if (backingUp.value) return
+  backingUp.value = true
+  try {
+    const blob = await adminApi.backup()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `airconnector-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.db`
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 30_000)
+    ElMessage.success('数据库备份已下载')
+  } catch {
+    ElMessage.error('数据库备份下载失败')
+  } finally {
+    backingUp.value = false
+  }
+}
+
+onMounted(async () => {
+  if (!auth.isAdmin) return
+  try {
+    versionInfo.value = await adminApi.version()
+  } catch {
+    // Version metadata is optional in development builds.
+  }
+})
 </script>
 
 <template>
@@ -109,7 +146,8 @@ function handleAccount(command: string) {
 
       <div class="sidebar-footer">
         <span>AirConnector</span>
-        <span>v1.0</span>
+        <span v-if="auth.isAdmin">{{ versionInfo?.version || 'dev' }}</span>
+        <span v-else>secure</span>
       </div>
     </aside>
 
@@ -145,6 +183,9 @@ function handleAccount(command: string) {
               <el-dropdown-menu>
                 <el-dropdown-item command="password">
                   <el-icon><Setting /></el-icon>修改密码
+                </el-dropdown-item>
+                <el-dropdown-item v-if="auth.isAdmin" command="backup" :disabled="backingUp">
+                  <el-icon><Download /></el-icon>{{ backingUp ? '正在备份…' : '下载数据库备份' }}
                 </el-dropdown-item>
                 <el-dropdown-item command="logout" divided>
                   <el-icon><SwitchButton /></el-icon>退出登录
