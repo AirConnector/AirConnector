@@ -37,8 +37,8 @@ func TestLoadInstallsDefaultsAndDerivesJWTSecret(t *testing.T) {
 	if len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("trusted proxies should default to empty: %+v", cfg.TrustedProxies)
 	}
-	if cfg.PTYGraceSeconds != 60 {
-		t.Fatalf("PTY grace should default to 60, got %d", cfg.PTYGraceSeconds)
+	if cfg.PTYGraceSeconds != 120 || cfg.PTYBufferKB != 512 || cfg.SSHReconnectTimeoutSeconds != 300 {
+		t.Fatalf("unexpected PTY defaults: grace=%d buffer=%d reconnect=%d", cfg.PTYGraceSeconds, cfg.PTYBufferKB, cfg.SSHReconnectTimeoutSeconds)
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("jwt-secret"))
@@ -62,12 +62,14 @@ func TestLoadUsesExplicitJWTSecret(t *testing.T) {
 func TestPTYGraceSeconds(t *testing.T) {
 	t.Setenv("APP_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	t.Setenv("APP_PTY_GRACE_SECONDS", "15")
+	t.Setenv("APP_PTY_BUFFER_KB", "1024")
+	t.Setenv("APP_SSH_RECONNECT_TIMEOUT_SECONDS", "45")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PTYGraceSeconds != 15 {
-		t.Fatalf("got %d, want 15", cfg.PTYGraceSeconds)
+	if cfg.PTYGraceSeconds != 15 || cfg.PTYBufferKB != 1024 || cfg.SSHReconnectTimeoutSeconds != 45 {
+		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	t.Setenv("APP_PTY_GRACE_SECONDS", "-1")
 	if _, err := Load(); err == nil {
@@ -76,6 +78,16 @@ func TestPTYGraceSeconds(t *testing.T) {
 	t.Setenv("APP_PTY_GRACE_SECONDS", "not-a-number")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected malformed PTY grace to fail")
+	}
+	t.Setenv("APP_PTY_GRACE_SECONDS", "10")
+	t.Setenv("APP_PTY_BUFFER_KB", "8")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected too-small PTY buffer to fail")
+	}
+	t.Setenv("APP_PTY_BUFFER_KB", "512")
+	t.Setenv("APP_SSH_RECONNECT_TIMEOUT_SECONDS", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected zero SSH reconnect timeout to fail")
 	}
 }
 

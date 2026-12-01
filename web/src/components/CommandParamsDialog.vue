@@ -7,9 +7,12 @@ const props = defineProps<{
   modelValue: boolean
   content: string
   commandTitle?: string
+  nohup?: boolean
+  showNohup?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
+  'update:nohup': [value: boolean]
   confirm: [command: string]
 }>()
 
@@ -96,6 +99,16 @@ function confirm() {
       </el-form>
     </div>
 
+    <el-checkbox
+      v-if="showNohup"
+      class="nohup-check"
+      :model-value="nohup"
+      @update:model-value="emit('update:nohup', Boolean($event))"
+    >
+      后台防断连执行 (nohup)
+      <span class="nohup-hint">任务脱离终端运行，输出写入 /tmp/ac_task_*.log</span>
+    </el-checkbox>
+
     <div class="preview-block">
       <div class="preview-head">
         <span><i /> 最终命令预览</span>
@@ -181,6 +194,21 @@ function confirm() {
   color: #9babb7;
   font-size: 8.5px;
   font-weight: 400;
+}
+
+.nohup-check {
+  margin: 0 0 10px;
+}
+
+.nohup-check :deep(.el-checkbox__label) {
+  color: #637b89;
+  font-size: 9.5px;
+}
+
+.nohup-hint {
+  margin-left: 5px;
+  color: #9eacb6;
+  font-size: 8px;
 }
 
 .preview-block {

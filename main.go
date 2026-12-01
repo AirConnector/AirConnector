@@ -140,17 +140,22 @@ func runServer() {
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
 	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
 	defer sftpPool.Close()
-	ptyManager := service.NewPTYManager(time.Duration(cfg.PTYGraceSeconds) * time.Second)
-	defer ptyManager.CloseAll()
+	sessionHub := service.NewSessionHub(
+		sshClient,
+		time.Duration(cfg.PTYGraceSeconds)*time.Second,
+		cfg.PTYBufferKB*1024,
+		time.Duration(cfg.SSHReconnectTimeoutSeconds)*time.Second,
+	)
+	defer sessionHub.CloseAll()
 
 	transferManager := service.NewServerTransferManager(sftpPool)
 
 	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter}
 	userHandler := &handler.UserHandler{DB: database}
-	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool, PTY: ptyManager}
+	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool, Hub: sessionHub}
 	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
 	commandHandler := &handler.CommandHandler{DB: database}
-	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient, PTY: ptyManager}
+	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient, Hub: sessionHub}
 	sftpHandler := &handler.SFTPHandler{DB: database, SSH: sshClient, Pool: sftpPool, Transfers: transferManager}
 	adminHandler := &handler.AdminHandler{
 		DB:   database,
@@ -253,6 +258,8 @@ func buildRouter(
 		private.POST("/hosts/:id/test", hostHandler.Test)
 		private.POST("/hosts/:id/trust-host-key", hostHandler.TrustHostKey)
 		private.POST("/hosts/:id/deploy-key", credentialHandler.DeployKey)
+		private.GET("/hosts/:id/tmux-sessions", hostHandler.ListTmuxSessions)
+		private.DELETE("/hosts/:id/tmux-sessions/:name", hostHandler.DeleteTmuxSession)
 
 		private.GET("/credentials", credentialHandler.List)
 		private.POST("/credentials", credentialHandler.Create)

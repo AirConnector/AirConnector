@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { Host, HostGroup, HostPayload, HostPingResult, OSInfo, SSHConfigImportHost } from '@/types'
+import type { Host, HostGroup, HostPayload, HostPingResult, OSInfo, SSHConfigImportHost, TmuxSession } from '@/types'
 
 export const hostsApi = {
   async list() {
@@ -42,6 +42,14 @@ export const hostsApi = {
   },
   async trustHostKey(id: number, fingerprint: string) {
     const { data } = await api.post<{ message: string; host: Host }>(`/hosts/${id}/trust-host-key`, { fingerprint })
+    return data
+  },
+  async tmuxSessions(id: number) {
+    const { data } = await api.get<TmuxSession[]>(`/hosts/${id}/tmux-sessions`, { timeout: 15_000 })
+    return data
+  },
+  async deleteTmuxSession(id: number, name: string) {
+    const { data } = await api.delete<{ message: string }>(`/hosts/${id}/tmux-sessions/${encodeURIComponent(name)}`)
     return data
   },
 }

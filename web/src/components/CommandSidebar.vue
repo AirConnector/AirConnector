@@ -18,6 +18,7 @@ import { osLabel, osPresets, targetLabel, versionsFor } from '@/utils/osPresets'
 import type { CommandItem } from '@/types'
 import CommandParamsDialog from './CommandParamsDialog.vue'
 import { parseCommandTemplate } from '@/utils/commandTemplate'
+import { wrapNohupCommand } from '@/utils/nohup'
 
 const props = defineProps<{
   osName: string
@@ -38,6 +39,7 @@ const errorMessage = ref('')
 const search = ref('')
 const selectedId = ref<number | null>(null)
 const executing = ref(false)
+const nohup = ref(false)
 const paramsOpen = ref(false)
 const parameterContent = ref('')
 const parameterTitle = ref('')
@@ -132,7 +134,7 @@ function executeSelected() {
 
 function runCommand(content: string) {
   executing.value = true
-  emit('execute', content)
+  emit('execute', nohup.value ? wrapNohupCommand(content) : content)
   window.setTimeout(() => {
     executing.value = false
   }, 650)
@@ -393,6 +395,10 @@ defineExpose({ refresh: load })
           </span>
           <span v-if="selectedCommand.targets.length > 3">+{{ selectedCommand.targets.length - 3 }}</span>
         </div>
+        <el-checkbox v-model="nohup" class="nohup-toggle">
+          后台防断连执行 (nohup)
+          <span>任务脱离终端运行，输出写入 /tmp/ac_task_*.log</span>
+        </el-checkbox>
         <el-button type="primary" class="execute-button" :loading="executing" :icon="VideoPlay" @click="executeSelected">
           在终端中执行
         </el-button>
@@ -400,8 +406,10 @@ defineExpose({ refresh: load })
 
       <CommandParamsDialog
         v-model="paramsOpen"
+        v-model:nohup="nohup"
         :content="parameterContent"
         :command-title="parameterTitle"
+        show-nohup
         @confirm="confirmParameters"
       />
 
@@ -975,6 +983,22 @@ defineExpose({ refresh: load })
   border-radius: 4px;
   background: #edf6f4;
   color: #6f9189;
+  font-size: 7px;
+}
+
+.nohup-toggle {
+  margin: 7px 0 0;
+}
+
+.nohup-toggle :deep(.el-checkbox__label) {
+  color: #778c97;
+  font-size: 8.5px;
+}
+
+.nohup-toggle :deep(.el-checkbox__label span) {
+  display: block;
+  margin-top: 2px;
+  color: #a1aeb8;
   font-size: 7px;
 }
 

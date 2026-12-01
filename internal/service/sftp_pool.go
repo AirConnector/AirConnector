@@ -64,6 +64,10 @@ func (p *SFTPPool) GetSSH(ctx context.Context, userID int64, host model.Host) (*
 }
 
 func (p *SFTPPool) checkout(ctx context.Context, userID int64, host model.Host) (*sftp.Client, *ssh.Client, func(), error) {
+	return p.checkoutWithRetry(ctx, userID, host, true)
+}
+
+func (p *SFTPPool) checkoutWithRetry(ctx context.Context, userID int64, host model.Host, allowRetry bool) (*sftp.Client, *ssh.Client, func(), error) {
 	key := poolKey(userID, host.ID)
 
 	p.mu.Lock()
@@ -123,6 +127,17 @@ func (p *SFTPPool) checkout(ctx context.Context, userID int64, host model.Host) 
 		entry.mu.Unlock()
 		return nil, nil, nil, errors.New("SFTP 会话不可用")
 	}
+	// Detached idle connections can look alive locally long after the SSH
+	// transport died. A cheap SFTP round-trip detects that before handing the
+	// client to a handler; a failed check invalidates and rebuilds once.
+	if _, healthErr := entry.client.Stat("/"); healthErr != nil {
+		entry.mu.Unlock()
+		p.invalidateEntry(key, entry)
+		if allowRetry {
+			return p.checkoutWithRetry(ctx, userID, host, false)
+		}
+		return nil, nil, nil, fmt.Errorf("SFTP 会话已失效: %w", healthErr)
+	}
 	entry.active++
 	entry.lastUsed = time.Now()
 	client := entry.client
@@ -149,17 +164,36 @@ func (p *SFTPPool) Invalidate(userID, hostID int64) {
 		delete(p.entries, key)
 	}
 	p.mu.Unlock()
-	if !ok {
-		return
+	if ok {
+		closeSFTPEntry(entry)
 	}
+}
+
+func (p *SFTPPool) invalidateEntry(key string, expected *sftpEntry) {
+	p.mu.Lock()
+	current, ok := p.entries[key]
+	if ok && current == expected {
+		delete(p.entries, key)
+	}
+	p.mu.Unlock()
+	if ok && current == expected {
+		closeSFTPEntry(expected)
+	}
+}
+
+func closeSFTPEntry(entry *sftpEntry) {
 	entry.mu.Lock()
-	if entry.client != nil {
-		_ = entry.client.Close()
-	}
-	if entry.ssh != nil {
-		_ = entry.ssh.Close()
-	}
+	client := entry.client
+	sshClient := entry.ssh
+	entry.client = nil
+	entry.ssh = nil
 	entry.mu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+	if sshClient != nil {
+		_ = sshClient.Close()
+	}
 }
 
 func (p *SFTPPool) Close() {

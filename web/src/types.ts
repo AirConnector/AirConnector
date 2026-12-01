@@ -30,6 +30,7 @@ export interface Host {
   os_version: string
   remark: string
   host_key_fingerprint: string
+  persist_session: boolean
   created_at: string
   updated_at: string
 }
@@ -48,6 +49,7 @@ export interface HostPayload {
   os_name: string
   os_version: string
   remark: string
+  persist_session: boolean
 }
 
 export interface HostGroup {
@@ -220,4 +222,24 @@ export interface RemoteSearchResult {
 export interface RawFileResponse {
   blob: Blob
   contentType: string
+}
+
+
+export type TerminalLinkState = 'connecting' | 'connected' | 'reconnecting' | 'failed'
+export type TerminalSSHState = 'connected' | 'reconnecting' | 'failed'
+
+export interface TerminalLinkStatus {
+  state: TerminalLinkState
+  wsState: 'connecting' | 'connected' | 'reconnecting' | 'failed'
+  sshState: TerminalSSHState
+  attempt: number
+  message: string
+}
+
+export type SessionBackendMode = 'tmux' | 'screen' | 'raw'
+
+export interface TmuxSession {
+  name: string
+  created: number
+  attached: boolean
 }

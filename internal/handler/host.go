@@ -23,25 +23,26 @@ type HostHandler struct {
 	Cipher *appcrypto.AESGCM
 	SSH    *service.SSHClient
 	Pool   *service.SFTPPool
-	PTY    *service.PTYManager
+	Hub    *service.SessionHub
 }
 
 var hostKeyFingerprintPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
 type hostRequest struct {
-	Name         string `json:"name"`
-	GroupName    string `json:"group_name"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Username     string `json:"username"`
-	AuthType     string `json:"auth_type"`
-	Password     string `json:"password"`
-	PrivateKey   string `json:"private_key"`
-	Passphrase   string `json:"passphrase"`
-	CredentialID *int64 `json:"credential_id"`
-	OSName       string `json:"os_name"`
-	OSVersion    string `json:"os_version"`
-	Remark       string `json:"remark"`
+	Name           string `json:"name"`
+	GroupName      string `json:"group_name"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	AuthType       string `json:"auth_type"`
+	Password       string `json:"password"`
+	PrivateKey     string `json:"private_key"`
+	Passphrase     string `json:"passphrase"`
+	CredentialID   *int64 `json:"credential_id"`
+	OSName         string `json:"os_name"`
+	OSVersion      string `json:"os_version"`
+	Remark         string `json:"remark"`
+	PersistSession *bool  `json:"persist_session"`
 }
 
 func (h *HostHandler) List(c *gin.Context) {
@@ -50,7 +51,8 @@ func (h *HostHandler) List(c *gin.Context) {
 		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
 		       h.credential_id, COALESCE(c.name, ''),
-		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.created_at, h.updated_at
+		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.persist_session,
+		       h.created_at, h.updated_at
 		FROM hosts h
 		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
 		WHERE h.user_id = ? ORDER BY h.group_name ASC, h.name ASC, h.id ASC`, user.ID)
@@ -163,15 +165,19 @@ func (h *HostHandler) Create(c *gin.Context) {
 		return
 	}
 
+	persistSession := true
+	if req.PersistSession != nil {
+		persistSession = *req.PersistSession
+	}
 	result, err := h.DB.Exec(`
 		INSERT INTO hosts (
 			user_id, name, group_name, host, port, username, auth_type,
 			encrypted_password, encrypted_private_key, encrypted_passphrase,
-			credential_id, os_name, os_version, remark
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			credential_id, os_name, os_version, remark, persist_session
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		user.ID, req.Name, req.GroupName, req.Host, req.Port, req.Username, req.AuthType,
 		encPassword, encKey, encPassphrase, nullableID(req.CredentialID),
-		req.OSName, req.OSVersion, req.Remark,
+		req.OSName, req.OSVersion, req.Remark, persistSession,
 	)
 	if err != nil {
 		writeInternalError(c, err)
@@ -253,15 +259,20 @@ func (h *HostHandler) Update(c *gin.Context) {
 		}
 	}
 
+	persistSession := current.PersistSession
+	if req.PersistSession != nil {
+		persistSession = *req.PersistSession
+	}
 	if _, err := h.DB.Exec(`
 		UPDATE hosts SET
 			name = ?, group_name = ?, host = ?, port = ?, username = ?, auth_type = ?,
 			encrypted_password = ?, encrypted_private_key = ?, encrypted_passphrase = ?,
-			credential_id = ?, os_name = ?, os_version = ?, remark = ?, updated_at = CURRENT_TIMESTAMP
+			credential_id = ?, os_name = ?, os_version = ?, remark = ?, persist_session = ?,
+			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`,
 		req.Name, req.GroupName, req.Host, req.Port, req.Username, req.AuthType,
 		encPassword, encKey, encPassphrase, nullableID(req.CredentialID),
-		req.OSName, req.OSVersion, req.Remark,
+		req.OSName, req.OSVersion, req.Remark, persistSession,
 		id, user.ID,
 	); err != nil {
 		writeInternalError(c, err)
@@ -293,6 +304,9 @@ func (h *HostHandler) Delete(c *gin.Context) {
 		return
 	}
 	h.Pool.Invalidate(user.ID, id)
+	if h.Hub != nil {
+		h.Hub.CloseByHost(user.ID, id)
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "主机已删除"})
 }
 
@@ -376,8 +390,8 @@ func (h *HostHandler) TrustHostKey(c *gin.Context) {
 		return
 	}
 	h.Pool.Invalidate(user.ID, id)
-	if h.PTY != nil {
-		h.PTY.CloseByHost(user.ID, id)
+	if h.Hub != nil {
+		h.Hub.CloseByHost(user.ID, id)
 	}
 	host, err := h.SSH.LoadHost(user.ID, id)
 	if err != nil {
@@ -555,7 +569,8 @@ func scanHost(scanner interface{ Scan(...any) error }) (model.Host, error) {
 		&host.ID, &host.UserID, &host.Name, &host.GroupName, &host.Host, &port, &host.Username, &host.AuthType,
 		&host.EncryptedPassword, &host.EncryptedPK, &host.EncryptedPass,
 		&credentialID, &host.CredentialName,
-		&host.OSName, &host.OSVersion, &host.Remark, &host.HostKeyFingerprint, &host.CreatedAt, &host.UpdatedAt,
+		&host.OSName, &host.OSVersion, &host.Remark, &host.HostKeyFingerprint, &host.PersistSession,
+		&host.CreatedAt, &host.UpdatedAt,
 	)
 	host.Port = port
 	if credentialID.Valid {

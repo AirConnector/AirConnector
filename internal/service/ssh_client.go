@@ -46,7 +46,8 @@ func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
 		       h.credential_id, COALESCE(c.name, ''),
-		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.created_at, h.updated_at
+		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.persist_session,
+		       h.created_at, h.updated_at
 		FROM hosts h
 		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
 		WHERE h.id = ? AND h.user_id = ?`, hostID, userID,
@@ -54,7 +55,8 @@ func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 		&h.ID, &h.UserID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&h.EncryptedPassword, &h.EncryptedPK, &h.EncryptedPass,
 		&credentialID, &h.CredentialName,
-		&h.OSName, &h.OSVersion, &h.Remark, &h.HostKeyFingerprint, &h.CreatedAt, &h.UpdatedAt,
+		&h.OSName, &h.OSVersion, &h.Remark, &h.HostKeyFingerprint, &h.PersistSession,
+		&h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		return model.Host{}, err
@@ -189,21 +191,21 @@ func (s *SSHClient) Dial(ctx context.Context, h model.Host) (*ssh.Client, error)
 	}
 
 	address := net.JoinHostPort(h.Host, fmt.Sprintf("%d", h.Port))
-	dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("连接 %s 超时或失败: %w", address, err)
 	}
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		_ = tcpConn.SetKeepAlive(true)
-		_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
+		_ = tcpConn.SetKeepAlivePeriod(15 * time.Second)
 	}
 
 	config := &ssh.ClientConfig{
 		User:            h.Username,
 		Auth:            methods,
 		HostKeyCallback: s.hostKeyCallback(h),
-		Timeout:         12 * time.Second,
+		Timeout:         10 * time.Second,
 		ClientVersion:   "SSH-2.0-AirConnector",
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)

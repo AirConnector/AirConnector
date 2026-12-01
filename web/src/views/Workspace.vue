@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Close, Collection, Plus, VideoPlay } from '@element-plus/icons-vue'
@@ -8,11 +8,13 @@ import { hostsApi } from '@/api/hosts'
 import { apiError } from '@/api/client'
 import { displayHost } from '@/utils/format'
 import SessionPane from '@/components/SessionPane.vue'
-import { closeTabTerminalSessions } from '@/utils/sessionBridge'
+import { closeTabTerminalSessions, detachTabTerminalSessions } from '@/utils/sessionBridge'
 
 const router = useRouter()
 const tabsStore = useTabsStore()
 const booting = ref(false)
+const contextTab = ref<(typeof tabsStore.tabs)[number] | null>(null)
+const contextPosition = ref({ x: 0, y: 0 })
 
 const activeTab = computed(() => tabsStore.activeTab)
 
@@ -24,6 +26,29 @@ function closeTab(key: string) {
   closeTabTerminalSessions(key)
   tabsStore.close(key)
 }
+
+function openTabContextMenu(tab: (typeof tabsStore.tabs)[number], event: MouseEvent) {
+  contextTab.value = tab
+  contextPosition.value = {
+    x: Math.min(event.clientX, window.innerWidth - 260),
+    y: Math.min(event.clientY, window.innerHeight - 130),
+  }
+}
+
+function closeTabContextMenu() {
+  contextTab.value = null
+}
+
+function detachTab() {
+  const tab = contextTab.value
+  if (!tab) return
+  if (tab.sessionMode === 'tmux' || tab.sessionMode === 'screen') detachTabTerminalSessions(tab.key)
+  else closeTabTerminalSessions(tab.key)
+  closeTabContextMenu()
+  tabsStore.close(tab.key)
+}
+
+onBeforeUnmount(closeTabContextMenu)
 
 async function closeAll() {
   if (!tabsStore.tabs.length) return
@@ -79,7 +104,9 @@ onMounted(async () => {
           class="workspace-tab"
           :class="{ active: tab.key === tabsStore.activeKey }"
           @click="selectTab(tab.key)"
+          @contextmenu.prevent="openTabContextMenu(tab, $event)"
         >
+          <span class="tab-link-dot" :class="tab.connectionState || 'connecting'" :title="`链路状态：${tab.connectionState || 'connecting'}`" />
           <span class="tab-status" :class="{ terminal: tab.mode === 'terminal' }">
             <el-icon><component :is="tab.mode === 'terminal' ? VideoPlay : Collection" /></el-icon>
           </span>
@@ -138,6 +165,21 @@ onMounted(async () => {
         :active="tab.key === tabsStore.activeKey"
       />
     </div>
+
+    <Teleport to="body">
+      <div v-if="contextTab" class="tab-context-layer" @mousedown="closeTabContextMenu">
+        <div class="tab-context-menu" :style="{ left: `${contextPosition.x}px`, top: `${contextPosition.y}px` }" @mousedown.stop>
+          <button
+            v-if="contextTab.sessionMode === 'tmux' || contextTab.sessionMode === 'screen'"
+            type="button"
+            @click="detachTab"
+          >
+            后台挂起（保持远端任务运行）
+          </button>
+          <button type="button" class="danger" @click="closeTab(contextTab.key); closeTabContextMenu()">关闭标签页</button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -527,6 +569,72 @@ onMounted(async () => {
   to {
     transform: rotate(360deg);
   }
+}
+
+
+.tab-link-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 50%;
+  background: #b4c1cb;
+}
+
+.tab-link-dot.connected {
+  background: #24ae92;
+  box-shadow: 0 0 0 2px rgba(36, 174, 146, .1);
+}
+
+.tab-link-dot.reconnecting {
+  background: #d8a445;
+  animation: tab-pulse 1.1s ease-in-out infinite;
+}
+
+.tab-link-dot.failed {
+  background: #d8676e;
+}
+
+@keyframes tab-pulse {
+  50% { opacity: .3; }
+}
+
+.tab-context-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+}
+
+.tab-context-menu {
+  position: fixed;
+  width: 250px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid #dce6ed;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(16, 35, 51, .2);
+}
+
+.tab-context-menu button {
+  width: 100%;
+  min-height: 31px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #536a7c;
+  font-size: 9.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tab-context-menu button:hover {
+  background: #f2f9f7;
+  color: #178773;
+}
+
+.tab-context-menu button.danger:hover {
+  background: #fdf0f0;
+  color: #b84c53;
 }
 
 @media (max-width: 680px) {

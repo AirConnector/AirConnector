@@ -62,6 +62,7 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 
 	foundCredentialColumn := false
 	foundFingerprintColumn := false
+	foundPersistColumn := false
 	rows, err := database.Query("PRAGMA table_info(hosts)")
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +81,9 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 		if name == "host_key_fingerprint" {
 			foundFingerprintColumn = true
 		}
+		if name == "persist_session" {
+			foundPersistColumn = true
+		}
 	}
 	_ = rows.Close()
 	if !foundCredentialColumn {
@@ -87,6 +91,16 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 	}
 	if !foundFingerprintColumn {
 		t.Fatal("host_key_fingerprint column was not added to the legacy hosts table")
+	}
+	if !foundPersistColumn {
+		t.Fatal("persist_session column was not added to the legacy hosts table")
+	}
+	var persistDefault int
+	if err := database.QueryRow("SELECT persist_session FROM hosts WHERE name = 'old-host'").Scan(&persistDefault); err != nil {
+		t.Fatal(err)
+	}
+	if persistDefault != 1 {
+		t.Fatalf("legacy host should default persist_session=1, got %d", persistDefault)
 	}
 
 	var count int

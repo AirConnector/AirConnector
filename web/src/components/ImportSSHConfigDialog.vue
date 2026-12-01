@@ -110,6 +110,7 @@ async function importHosts() {
       os_name: '',
       os_version: '',
       remark: 'Imported from ssh config',
+      persist_session: true,
     }
     try {
       await hostsApi.create(payload)

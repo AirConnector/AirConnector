@@ -18,17 +18,17 @@ import CommandSidebar from './CommandSidebar.vue'
 import TerminalPane from './TerminalPane.vue'
 import SftpPane from './SftpPane.vue'
 import TerminalAppearanceDialog from './TerminalAppearanceDialog.vue'
-import type { Host, OSInfo } from '@/types'
+import type { Host, OSInfo, SessionBackendMode, TerminalLinkStatus } from '@/types'
 import { closeTerminalSession, registerCommandExecutor } from '@/utils/sessionBridge'
 
 type PaneID = 'a' | 'b'
 type LayoutMode = 'single' | 'horizontal' | 'vertical'
-type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
-
 interface PaneState {
   id: PaneID
   host: Host
-  status: ConnectionStatus
+  link: TerminalLinkStatus
+  mode: SessionBackendMode
+  tmuxName: string
   osName: string
   osVersion: string
   prettyName: string
@@ -56,7 +56,15 @@ function initialPane(id: PaneID, host: Host): PaneState {
   return {
     id,
     host,
-    status: 'connecting',
+    link: {
+      state: 'connecting',
+      wsState: 'connecting',
+      sshState: 'reconnecting',
+      attempt: 0,
+      message: '正在建立 SSH 连接…',
+    },
+    mode: 'raw',
+    tmuxName: '',
     osName: host.os_name || '',
     osVersion: host.os_version || '',
     prettyName: '',
@@ -77,7 +85,7 @@ const terminalVisible = computed(() => props.active && mode.value === 'terminal'
 const sftpVisible = computed(() => props.active && mode.value === 'sftp')
 const sidebarVisible = computed(() => mode.value === 'terminal')
 const endpoint = computed(() => displayHost(activeHost.value.host, activeHost.value.port))
-const connectionStatus = computed(() => activePane.value.status)
+const connectionStatus = computed(() => activePane.value.link.state)
 const osName = computed(() => activePane.value.osName)
 const osVersion = computed(() => activePane.value.osVersion)
 const prettyName = computed(() => activePane.value.prettyName)
@@ -97,10 +105,10 @@ const connectionLabel = computed(() => {
       return 'LIVE'
     case 'connecting':
       return 'CONNECTING'
-    case 'error':
-      return 'ERROR'
+    case 'reconnecting':
+      return 'RECONNECTING'
     default:
-      return 'OFFLINE'
+      return 'ERROR'
   }
 })
 
@@ -152,7 +160,7 @@ async function loadHosts() {
       const alternative = allHosts.value.find((host) => host.id !== panes.a.host.id)
       if (alternative) {
         panes.b.host = alternative
-        panes.b.status = 'connecting'
+        panes.b.link = { state: 'connecting', wsState: 'connecting', sshState: 'reconnecting', attempt: 0, message: '正在建立 SSH 连接…' }
         panes.b.osName = alternative.os_name || ''
         panes.b.osVersion = alternative.os_version || ''
         panes.b.prettyName = ''
@@ -197,8 +205,21 @@ function setFocusedPane(id: PaneID) {
   focusedPane.value = id
 }
 
-function handleStatus(id: PaneID, value: ConnectionStatus) {
-  panes[id].status = value
+function handleStatus(id: PaneID, value: TerminalLinkStatus) {
+  panes[id].link = value
+  if (id === 'a') tabsStore.setConnectionState(props.tab.key, value.state)
+}
+
+function handleSessionMeta(id: PaneID, meta: { mode: SessionBackendMode; tmuxName: string }) {
+  panes[id].mode = meta.mode
+  panes[id].tmuxName = meta.tmuxName
+  if (id === 'a') tabsStore.setSessionMeta(props.tab.key, meta.mode, meta.tmuxName)
+}
+
+function paneWritable(id: PaneID) {
+  const pane = panes[id]
+  if (pane.link.state !== 'connected' || pane.link.sshState !== 'connected') return false
+  return terminalFor(id)?.isWritable() === true
 }
 
 function handleOSInfo(id: PaneID, info: OSInfo) {
@@ -222,7 +243,7 @@ function selectPaneHost(id: PaneID, hostId: number) {
   closeTerminalSession(`${props.tab.key}:${id}`)
   if (id === 'a') tabsStore.setSession(props.tab.key, '')
   panes[id].host = host
-  panes[id].status = 'connecting'
+  panes[id].link = { state: 'connecting', wsState: 'connecting', sshState: 'reconnecting', attempt: 0, message: '正在建立 SSH 连接…' }
   panes[id].osName = host.os_name || ''
   panes[id].osVersion = host.os_version || ''
   panes[id].prettyName = ''
@@ -238,7 +259,10 @@ function toggleBroadcast() {
 
 function broadcastInput(data: string) {
   if (!broadcast.value || !isSplit.value) return
-  for (const id of visiblePaneIDs.value) terminalFor(id)?.sendRaw(data)
+  for (const id of visiblePaneIDs.value) {
+    if (!paneWritable(id)) continue
+    terminalFor(id)?.sendRaw(data)
+  }
 }
 
 async function executeCommand(content: string) {
@@ -246,7 +270,10 @@ async function executeCommand(content: string) {
   const command = content.trimEnd() + '\r'
   await nextTick()
   if (broadcast.value && isSplit.value) {
-    for (const id of visiblePaneIDs.value) terminalFor(id)?.sendRaw(command)
+    for (const id of visiblePaneIDs.value) {
+      if (!paneWritable(id)) continue
+      terminalFor(id)?.sendRaw(command)
+    }
   } else {
     terminalFor(focusedPane.value)?.sendRaw(command)
   }
@@ -377,7 +404,7 @@ function openTerminalAt(path: string) {
             @mousedown="setFocusedPane('a')"
           >
             <div v-if="isSplit" class="pane-header">
-              <span class="pane-status" :class="panes.a.status"><i />{{ panes.a.status === 'connected' ? 'LIVE' : panes.a.status.toUpperCase() }}</span>
+              <span class="pane-status" :class="panes.a.link.state"><i />{{ panes.a.link.state === 'connected' ? 'LIVE' : panes.a.link.state.toUpperCase() }}</span>
               <el-select
                 :model-value="panes.a.host.id"
                 size="small"
@@ -404,10 +431,13 @@ function openTerminalAt(path: string) {
               :broadcast="broadcast && isSplit"
               :session-key="`${tab.key}:a`"
               :session-id="tab.sessionId"
+              :attach-tmux="tab.attachTmux"
               @os-info="handleOSInfo('a', $event)"
               @status="handleStatus('a', $event)"
               @data="broadcastInput"
               @session="tabsStore.setSession(tab.key, $event)"
+              @session-offset="tabsStore.setSessionOffset(tab.key, $event)"
+              @session-meta="handleSessionMeta('a', $event)"
               @focus="setFocusedPane('a')"
             />
           </div>
@@ -419,7 +449,7 @@ function openTerminalAt(path: string) {
             @mousedown="setFocusedPane('b')"
           >
             <div class="pane-header">
-              <span class="pane-status" :class="panes.b.status"><i />{{ panes.b.status === 'connected' ? 'LIVE' : panes.b.status.toUpperCase() }}</span>
+              <span class="pane-status" :class="panes.b.link.state"><i />{{ panes.b.link.state === 'connected' ? 'LIVE' : panes.b.link.state.toUpperCase() }}</span>
               <el-select
                 :model-value="panes.b.host.id"
                 size="small"
@@ -448,6 +478,7 @@ function openTerminalAt(path: string) {
               @os-info="handleOSInfo('b', $event)"
               @status="handleStatus('b', $event)"
               @data="broadcastInput"
+              @session-meta="handleSessionMeta('b', $event)"
               @focus="setFocusedPane('b')"
             />
           </div>
@@ -574,12 +605,21 @@ function openTerminalAt(path: string) {
   animation: pulse 1s ease-in-out infinite;
 }
 
-.connection-state.error {
+.connection-state.failed {
   color: #bf5860;
 }
 
-.connection-state.error i {
+.connection-state.failed i {
   background: #d8626b;
+}
+
+.connection-state.reconnecting {
+  color: #b08b43;
+}
+
+.connection-state.reconnecting i {
+  background: #d5a246;
+  animation: pulse 1s ease-in-out infinite;
 }
 
 @keyframes pulse {
@@ -856,12 +896,21 @@ function openTerminalAt(path: string) {
   background: #d6aa58;
 }
 
-.pane-status.error {
+.pane-status.failed {
   color: #bd5e66;
 }
 
-.pane-status.error i {
+.pane-status.failed i {
   background: #d86b73;
+}
+
+.pane-status.reconnecting {
+  color: #ad8642;
+}
+
+.pane-status.reconnecting i {
+  background: #d7a74e;
+  animation: pulse 1s ease-in-out infinite;
 }
 
 .pane-host-select {

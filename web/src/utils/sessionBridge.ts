@@ -47,3 +47,24 @@ export function executeWorkspaceCommand(tabKey: string, content: string) {
   pending.push(content)
   pendingCommands.set(tabKey, pending)
 }
+
+
+type DetachHandler = () => void
+
+const detachers = new Map<string, DetachHandler>()
+
+export function registerDetachHandler(key: string, handler: DetachHandler) {
+  detachers.set(key, handler)
+  return () => {
+    if (detachers.get(key) === handler) detachers.delete(key)
+  }
+}
+
+export function detachTerminalSession(key: string) {
+  detachers.get(key)?.()
+}
+
+export function detachTabTerminalSessions(tabKey: string) {
+  detachTerminalSession(`${tabKey}:a`)
+  detachTerminalSession(`${tabKey}:b`)
+}

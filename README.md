@@ -28,7 +28,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 > - 新增功能追加新 ID；删除功能时删除对应条目，并在提交信息中注明功能 ID。
 > - 仅修改实现而未同步本清单的变更不应合并。
 >
-> 清单最后核对：2026-12-01 · v1.2
+> 清单最后核对：2026-12-01 · v1.3
 
 ### 认证、用户与登录保护
 
@@ -73,6 +73,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `HOST-15` 主机列表展示端口测活结果与凭据库绑定状态
 
 - [x] `HOST-16` SSH 主机 SHA-256 指纹 TOFU 记录、变更拒绝、显式信任接口与高警示确认弹窗
+- [x] `HOST-17` 主机新增 `persist_session` 开关，默认开启弱网持久会话，关闭后使用 raw Shell
 
 ### Web 终端
 
@@ -101,15 +102,32 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `TERM-23` 无 Agent 指标条：每 4 秒采集 Load/Mem/Disk，支持开关、隐藏与阈值着色
 - [x] `TERM-24` 终端指标在切后台或隐藏时停止采集，重新可见时恢复
 
-- [x] `TERM-25` 服务端 PTY 托管池：UUID `session_id`、用户/主机绑定、128 KB 环形输出缓冲
-- [x] `TERM-26` WebSocket 非主动断开进入 detached 宽限期，`APP_PTY_GRACE_SECONDS` 默认 60 秒
-- [x] `TERM-27` 携带相同 `session_id` 重连时回放环形缓冲、取消清理计时器并同步 PTY 尺寸
-- [x] `TERM-28` 主动 `{"type":"close"}` 立即销毁 SSH/PTY；宽限期超时自动回收
-- [x] `TERM-29` 标签列表与 `session_id` 实时写入 sessionStorage，F5 后自动恢复并重连
+- [x] `TERM-25` `SessionHub` 双向解耦托管：UUID `session_id`/`short_id`、用户/主机绑定、A/B 状态机与可配置字节环形缓冲
+- [x] `TERM-26` WebSocket 非主动断开进入 detached 宽限期，`APP_PTY_GRACE_SECONDS` 默认 120 秒
+- [x] `TERM-27` 携带相同 `session_id` 与 `last_offset` 重连时仅补齐缺失字节；溢出时 `buffer_reset` + 全量快照并触发 SIGWINCH 重绘
+- [x] `TERM-28` 主动 `close` 销毁本地会话并按模式清理远端 tmux/screen；`detach` 仅释放本地链路并保留远端任务
+- [x] `TERM-29` 标签列表、`session_id` 与最新 `last_offset` 实时写入 sessionStorage，F5 后自动恢复并走快照/增量重连
 - [x] `TERM-30` 终端日志一键导出完整 scrollback 文本，文件名 `<host>-YYYYMMDD-HHMMSS.log`
 - [x] `TERM-31` 全局 `Ctrl/Cmd+K` 命令面板，xterm 自定义键盘处理避免向远端发送控制字符
 - [x] `TERM-32` 命令面板模糊检索主机、已打开会话与当前 OS 适配指令，支持 ↑/↓/Enter/Esc 纯键盘操作
 - [x] `TERM-33` 命令面板执行占位符指令时复用参数填写弹窗，并支持跨路由挂载终端后的指令排队
+
+- [x] `TERM-34` 链路 A/B 双向解耦：浏览器 WS 断开不关闭 SSH，SSH 重拨不关闭浏览器画面
+- [x] `TERM-35` `OffsetRingBuffer` 单调写入/基线偏移、`ReadSince(lastOffset)` 与 `truncated` 判定
+- [x] `TERM-36` 下行二进制帧 `[8 字节 BigEndian end_offset][PTY 数据]`，前端按偏移无重复拼接
+- [x] `TERM-37` 链路 A 静默重连：300ms→500ms→1s→2s→4s→5s 退避，`online`/`visibilitychange` 瞬时唤醒
+- [x] `TERM-38` 3 秒/4 KB 输入护栏：宽限内补发，超时清空并提示「网络中断，已暂停输入」
+- [x] `TERM-39` 链路 A/B 合并状态灯：标签圆点与终端底部绿色/黄色呼吸/红色失败，失败时提供重试
+- [x] `TERM-40` 链路 B 10 秒应用层 KeepAlive/5 秒超时/连续 3 次失败判定，TCP KeepAlive 15 秒
+- [x] `TERM-41` 链路 B 后台重拨 1s→2s→4s→8s→15s，总时长受 `APP_SSH_RECONNECT_TIMEOUT_SECONDS` 限制
+- [x] `TERM-42` 透明 tmux/screen 能力探测与托管；tmux 使用专属 socket、`-f /dev/null`、关闭 status/mouse 与 10000 行历史
+- [x] `TERM-43` SSH 重连后 tmux/screen 自动 attach 并同步尺寸；raw 模式新建 Shell 并写入恢复提示
+- [x] `TERM-44` B 重连期间暂停指标采集，A 保持在线并同步 `ssh_state` 状态帧
+- [x] `TERM-45` 标签右键“后台挂起”，仅 tmux/screen 可用；挂起后远端任务继续运行
+- [x] `TERM-46` `GET /api/hosts/:id/tmux-sessions` 发现 `ac_` 挂起会话，支持恢复或删除
+- [x] `TERM-47` 新建连接时发现挂起 tmux 会话，弹窗选择恢复挂起会话或新建独立会话
+- [x] `TERM-48` 终端标签关闭按钮发送 close 并清理 sessionStorage；后台挂起发送 detach
+- [x] `TERM-49` 普通会话徽标「普通会话」，提示目标机无 tmux/screen 时断线自动新建 Shell
 
 ### 常用指令库
 
@@ -129,6 +147,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `CMD-14` 指令占位符语法 `{{param}}` / `{{param:defaultValue}}`，参数名限字母、数字、下划线
 - [x] `CMD-15` 执行含占位符指令时弹出参数表单，自动填默认值并实时预览替换后的命令
 - [x] `CMD-16` 同名占位符去重，必填参数校验，确认后替换并回车写入活跃终端
+- [x] `CMD-17` 指令执行区与参数弹窗支持「后台防断连执行 nohup」，生成 PID/日志路径并 tail 日志
 
 ### SFTP 文件管理与传输
 
@@ -213,11 +232,14 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 
 - [x] `SEC-18` 首次连接自动记录 `ssh.FingerprintSHA256`，后续握手进行常量时间指纹比对
 - [x] `SEC-19` 指纹变更时拒绝连接；信任接口严格校验 `SHA256:<43字符base64>` 并清理旧 SFTP/PTY
-- [x] `SEC-20` PTY `session_id` 绑定 `user_id` 与 `host_id`，跨用户/主机不可接管或回放
-- [x] `SEC-21` detached PTY 宽限回收与主动 close 立即释放 SSH Session/Client
+- [x] `SEC-20` SessionHub `session_id`/字节偏移回放绑定 `user_id` 与 `host_id`，跨用户/主机不可接管或读取
+- [x] `SEC-21` SessionHub 宽限回收、主动 close 与 detach 的远端清理语义分离
 - [x] `SEC-22` tail/search 参数全部 Shell 单引号转义，tail 关闭发送 SIGTERM 并关闭通道
 - [x] `SEC-23` Raw 预览仅接受绝对路径，限制 10 MB 并强制 `X-Content-Type-Options: nosniff`
 - [x] `SEC-24` Markdown 禁用原始 HTML、DOMPurify 白名单消毒；日志高亮先逃逸 HTML 再加入 `<mark>`
+- [x] `SEC-25` 链路 B 重拨复用 TOFU 指纹校验；重连期间发现指纹变更立即停止并推送告警
+- [x] `SEC-26` tmux 会话名严格匹配 `^ac_[a-f0-9]{8}$`，tmux/screen 命令与 nohup 载荷均单引号转义
+- [x] `SEC-27` 活动 close 仅 kill 当前 `ac_` 会话；detach 不执行 kill，避免误杀远端长任务
 
 ### 界面与交互
 
@@ -237,6 +259,8 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 
 - [x] `UI-14` 全局命令面板、终端日志导出按钮与 TOFU 指纹变更高警示弹窗
 - [x] `UI-15` SFTP 书签星标/下拉、远端检索抽屉、实时日志抽屉、图片与 Markdown 预览弹窗
+- [x] `UI-16` 静默重连状态点、标签链路圆点、失败重试、网络暂停输入提示与普通会话徽标
+- [x] `UI-17` 挂起 tmux 会话选择弹窗、标签右键后台挂起入口与 nohup 复选项
 
 ### 构建、部署与运维
 
@@ -259,10 +283,14 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `OPS-17` 凭据与主机表使用幂等迁移（`CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` + `ALTER TABLE`）
 - [x] `OPS-18` Docker Compose 支持 APP_TRUSTED_PROXIES 与 CLI 运维说明
 
-- [x] `OPS-19` 新增 `APP_PTY_GRACE_SECONDS` 环境变量并接入 Docker/Compose 默认值 60
+- [x] `OPS-19` `APP_PTY_GRACE_SECONDS` 接入 Docker/Compose 默认值 120
 - [x] `OPS-20` 幂等迁移新增 `hosts.host_key_fingerprint` 与 `sftp_bookmarks` 表
 - [x] `OPS-21` 增加 RingBuffer、PTY UUID、TOFU 指纹、搜索转义/预览 MIME 与旧库迁移测试
 - [x] `OPS-22` v1.2.0 版本、Commit、构建时间注入与 README 功能基线同步发布
+- [x] `OPS-23` 新增 `APP_PTY_BUFFER_KB`（512）与 `APP_SSH_RECONNECT_TIMEOUT_SECONDS`（300）并接入 Docker/Compose
+- [x] `OPS-24` 幂等迁移新增 `hosts.persist_session INTEGER NOT NULL DEFAULT 1`
+- [x] `OPS-25` SessionHub/OffsetRingBuffer/tmux 命令/环境变量/迁移测试与 A/B 链路 E2E
+- [x] `OPS-26` v1.3.0 版本、Commit、构建时间注入与 README 功能基线同步发布
 
 ### 边界与非目标
 
@@ -280,9 +308,12 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - `LIM-10` 在线解压依赖目标机已安装 `tar` / `unzip`，目录打包依赖目标机已安装 `tar`
 - `LIM-11` 跨服传输与指令广播不提供断点续传；取消后需重新发起
 - `LIM-12` 终端状态监控仅支持已实现的 Linux `/proc` 与 `df -P /` 采集口径
-- `LIM-13` PTY 托管池仅存在于单进程内存；进程重启后未重连的会话无法恢复
+- `LIM-13` SessionHub 仅存在于单进程内存；进程重启后未持久化到目标机的会话无法恢复
 - `LIM-14` 实时追踪依赖目标机提供 `tail`；远端检索依赖 `find`/`grep`，文件预览上限 10 MB
 - `LIM-15` 单个 PTY 仅保留一个活动 WebSocket sink；新连接会替换并关闭旧连接
+- `LIM-16` 透明长任务托管依赖目标机 tmux 或 screen；两者均缺失时回退 raw，B 重连会新建 Shell
+- `LIM-17` 挂起会话发现仅支持 tmux `ac_` 命名空间；screen 会话由用户自行管理
+- `LIM-18` 浏览器持续离线时链路 A 会按上限 5 秒继续重试，服务端不可达期间状态保持黄色/红色
 
 ## 快速开始
 
@@ -404,7 +435,7 @@ docker logs airconnector
 
 首次启动时，随机管理员密码会出现在容器日志中。数据持久化在 `airconnector-data` 卷的 `/data/webssh.db`。
 
-部署在 Nginx/Caddy/Traefik 后方时，请显式设置可信代理网段，否则登录限流只会看到网关地址。浏览器刷新后的 PTY 宽限期可通过 `APP_PTY_GRACE_SECONDS` 调整（默认 60 秒）：
+部署在 Nginx/Caddy/Traefik 后方时，请显式设置可信代理网段，否则登录限流只会看到网关地址。浏览器刷新后的 PTY 宽限期可通过 `APP_PTY_GRACE_SECONDS` 调整（默认 120 秒）：
 
 ```bash
 -e APP_TRUSTED_PROXIES="127.0.0.1,172.16.0.0/12,10.0.0.0/8"
@@ -442,7 +473,7 @@ make docker-build
 
 1. 先通过管理员菜单下载 SQLite 热备份，或复制 `/data/webssh.db`。
 2. 停止旧容器/进程，替换为新镜像或二进制，继续使用原数据卷与同一个 `APP_MASTER_KEY`。
-3. 新版本启动时执行幂等迁移：保留 `credentials`、`hosts.credential_id`，新增 `hosts.host_key_fingerprint` 与 `sftp_bookmarks`，不修改或删除旧数据。
+3. 新版本启动时执行幂等迁移：保留 `credentials`、`hosts.credential_id`、`hosts.host_key_fingerprint` 与 `sftp_bookmarks`，新增 `hosts.persist_session`（默认 1），不修改或删除旧数据。
 4. 若需要更换主密钥，在停服状态下先执行 `rotate-key`，再用新密钥启动。
 5. 登录冷却状态保存在进程内存中，升级/重启后会自然清空；JWT 与主机凭据保持有效。
 
@@ -457,7 +488,9 @@ make docker-build
 | `APP_INIT_ADMIN_USER` | 否 | `admin` | 空数据库时初始化的管理员用户名 |
 | `APP_INIT_ADMIN_PASS` | 否 | 随机生成并打印 | 空数据库时初始化的管理员密码 |
 | `APP_TRUSTED_PROXIES` | 否 | 空（不信任代理头） | 逗号分隔的可信反向代理 IP/CIDR。配置后 Gin 使用 `ClientIP()` 识别真实客户端 IP |
-| `APP_PTY_GRACE_SECONDS` | 否 | `60` | 浏览器断开后保留托管 PTY 的宽限秒数，`0` 表示立即回收，最大 86400 |
+| `APP_PTY_GRACE_SECONDS` | 否 | `120` | 链路 A 非主动断开后保留 SessionHub 会话的宽限秒数，`0` 表示立即回收，最大 86400 |
+| `APP_PTY_BUFFER_KB` | 否 | `512` | 每个托管会话的 OffsetRingBuffer 容量（KB），允许 16–16384 |
+| `APP_SSH_RECONNECT_TIMEOUT_SECONDS` | 否 | `300` | 链路 B 中断后后台静默重拨的最大总时长（秒） |
 
 ## 项目结构
 
@@ -472,8 +505,9 @@ make docker-build
 │   ├── middleware/             # JWT 鉴权、管理员拦截、安全响应头
 │   ├── model/                  # 数据模型
 │   ├── service/
-│   │   ├── ssh_client.go       # SSH 拨号、凭据解析、系统探测
-│   │   ├── sftp_pool.go        # SFTP/SSH 连接池与空闲回收
+│   │   ├── ssh_client.go       # SSH 拨号、凭据解析、TOFU 与系统探测
+│   │   ├── session_hub.go      # SessionHub、OffsetRingBuffer、tmux/screen/raw 双链路
+│   │   ├── sftp_pool.go        # SFTP/SSH 连接池、健康检查与空闲回收
 │   │   ├── transfer_manager.go # 服务端跨主机 SFTP 直传任务
 │   │   ├── remote_exec.go      # KeepAlive、远程命令、指标采集与 Shell 转义
 │   │   ├── keys.go             # Ed25519 OpenSSH 密钥生成
@@ -486,13 +520,14 @@ make docker-build
 │       ├── host.go             # 主机 CRUD、导入、测活
 │       ├── credential.go       # 凭据库、密钥生成与部署
 │       ├── command.go          # 指令 CRUD 与系统匹配
-│       ├── ws_ssh.go           # WebSocket ↔ SSH PTY、KeepAlive、指标
+│       ├── ws_ssh.go           # WebSocket 会话协议、偏移帧、SessionHub 绑定
 │       ├── sftp.go             # SFTP 浏览、上传、下载、在线读写
 │       ├── sftp_advanced.go    # 打包、解压、chmod
 │       ├── sftp_transfer.go    # 跨服直传 API
 │       ├── sftp_bookmarks.go   # SFTP 目录书签
 │       ├── sftp_search.go      # 远端检索与 Raw 预览
 │       ├── sftp_tail.go        # WebSocket 日志追踪
+│       ├── host_tmux.go        # 挂起 tmux 会话发现/删除
 │       └── admin.go            # 版本信息与 SQLite 热备份
 ├── web/                        # Vue 3 + Vite 源码
 ├── webdist/                    # 构建后的前端资源（嵌入二进制）
@@ -543,6 +578,8 @@ ghcr.io/airconnector/airconnector
 | `POST` | `/api/hosts/ping` | 批量 TCP 端口测活 |
 | `POST` | `/api/hosts/:id/deploy-key` | 部署 Ed25519 公钥 |
 | `POST` | `/api/hosts/:id/trust-host-key` | 显式信任新的 SSH 主机指纹 |
+| `GET` | `/api/hosts/:id/tmux-sessions` | 发现目标机挂起的 `ac_` tmux 会话 |
+| `DELETE` | `/api/hosts/:id/tmux-sessions/:name` | 删除指定挂起 tmux 会话 |
 | `GET/POST` | `/api/credentials` | 凭据库列表 / 新增 |
 | `POST` | `/api/credentials/generate-key` | 生成 Ed25519 密钥 |
 | `GET` | `/api/credentials/:id/public-key` | 查看公钥 |
@@ -571,13 +608,16 @@ ghcr.io/airconnector/airconnector
 | `POST` | `/api/sftp/transfer/:taskId/cancel` | 取消跨服传输 |
 | `GET` | `/api/admin/version` | 管理员读取版本、Commit、编译时间 |
 | `GET` | `/api/admin/backup` | 管理员下载 SQLite 热备份 |
-| `GET` | `/api/ws/ssh/:hostId` | WebSocket SSH PTY |
+| `GET` | `/api/ws/ssh/:hostId` | WebSocket SSH PTY；支持 `session_id`、`last_offset`、`attach_tmux` |
 | `GET/POST/PUT/DELETE` | `/api/users[...]` | 管理员用户管理 |
 
-WebSocket 帧约定：
+### v1.3 WebSocket 会话协议
 
-- **Binary**：PTY 标准输入/输出字节流
-- **Text JSON**：`resize`、`ping`，以及后端下发的 `pong`、`os_info`、`error`、`exit`
+- **下行 Binary**：`[8 字节 Big-Endian uint64 end_offset][PTY 输出字节]`；前端用 `BigInt` 保存偏移。
+- **上行 Binary**：纯键盘/粘贴输入字节，不带偏移包装。
+- **下行 Text JSON**：`session_meta`（session/mode/tmux_name）、`ssh_state`（connected/reconnecting/failed + attempt）、`buffer_reset`、`os_info`、`metrics`、`host_key_mismatch`、`pong`、`error`、`exit`。
+- **上行 Text JSON**：`resize`、`ping`、`metrics_toggle`、`retry_ssh`、`close`、`detach`。
+- `session_id` + `last_offset` 可增量续传；偏移溢出时服务端先发 `buffer_reset` 再发当前缓冲快照。
 
 ## 安全设计
 
@@ -599,9 +639,12 @@ WebSocket 帧约定：
 - 凭据库与主机内联凭据共用同一 AES-256-GCM 加密实现；绑定凭据时主机只保存 `credential_id`，读取时再次强校验 `user_id`。
 - 主密钥轮换与 SQLite 热备份均为管理员/运维操作；热备份临时文件在响应结束后自动删除。
 - SSH TOFU：首次连接记录 `SHA256` 指纹；后续指纹不一致直接拒绝，只有用户明确确认后才更新指纹并关闭旧连接。
-- PTY 托管：`session_id` 为随机 UUID，恢复前强校验用户与主机归属；环形缓冲最多 128 KB，主动关闭立即释放，断线宽限默认 60 秒。
+- SessionHub：`session_id` 为随机 UUID，恢复前强校验用户与主机归属；`OffsetRingBuffer` 默认 512 KB（可由 `APP_PTY_BUFFER_KB` 调整），A 链路断线宽限默认 120 秒，B 链路后台独立重拨。
 - 实时追踪使用独立 SSH exec 通道，WebSocket 关闭时发送 SIGTERM 并关闭 Session，避免远端残留 `tail`；远端检索限制 10 秒和 200 条结果。
 - 文件 Raw 预览限制 10 MB 且强制 `nosniff`；Markdown 使用 `markdown-it` 且禁用原始 HTML，再经 `DOMPurify` 消毒后注入 DOM。
+- SessionHub 把浏览器 WS（链路 A）与 SSH 会话（链路 B）解耦：A 断开只进入宽限，B 断开只在后台重拨，会话状态、偏移缓冲与指标均在进程内维护。
+- 链路 A 使用 8 字节 BigEndian 偏移帧做增量续传；偏移溢出时先 `buffer_reset` 再发快照，并触发一次 SIGWINCH 强制全屏应用重绘。
+- 链路 B 重拨复用 TOFU 指纹；tmux/screen 名称严格校验，活动 close 会清理远端 `ac_` 会话，detach 则保留远端任务。
 
 > SSH 主机密钥当前采用直连信任模式（未维护 `known_hosts`），适合受控内网。若运行在不可信网络，建议在反向代理或网络层增加额外校验。
 
@@ -635,6 +678,10 @@ cd web && npm run typecheck && npm run build
 - PTY 会话断开后 3 秒宽限内重连回放、超时生成新会话、主动关闭释放远端进程
 - 全局 `Ctrl+K` 命令面板跨路由执行指令、主机/会话切换、参数弹窗与无终端页面的指令排队
 - TOFU 首次记录、数据库指纹篡改后的 WebSocket 告警、信任接口更新与自动重连
+- SessionHub 偏移帧续传、Overflow `buffer_reset`、A 断线静默重连、3 秒输入护栏和暂停输入
+- B 断线 10s KeepAlive/3 次失败后的自动重拨、tmux 长任务不中断与 raw 新 Shell 恢复提示
+- tmux/screen 模式探测、无状态栏/无鼠标接管、挂起会话发现/恢复/删除与标签右键 detach
+- raw `nohup` 包装、PID/日志路径输出、B 断线后任务继续写入 `/tmp/ac_task_*.log`
 - 终端日志导出、SFTP 书签增删/跳转、tail 流式输出/关键词/清屏/无残留进程
 - 远端文件名与内容检索、CodeMirror 指定行、图片缩放旋转、Markdown XSS 消毒
 - 单二进制在仅配置 `APP_MASTER_KEY` 的干净目录中启动

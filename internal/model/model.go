@@ -30,6 +30,7 @@ type Host struct {
 	OSVersion          string    `json:"os_version"`
 	Remark             string    `json:"remark"`
 	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	PersistSession     bool      `json:"persist_session"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
@@ -51,6 +52,7 @@ type HostResponse struct {
 	OSVersion          string    `json:"os_version"`
 	Remark             string    `json:"remark"`
 	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	PersistSession     bool      `json:"persist_session"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
@@ -73,6 +75,7 @@ func (h Host) Public() HostResponse {
 		OSVersion:          h.OSVersion,
 		Remark:             h.Remark,
 		HostKeyFingerprint: h.HostKeyFingerprint,
+		PersistSession:     h.PersistSession,
 		CreatedAt:          h.CreatedAt,
 		UpdatedAt:          h.UpdatedAt,
 	}

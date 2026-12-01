@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { Host } from '@/types'
+import type { Host, SessionBackendMode, TerminalLinkState } from '@/types'
 
 export type SessionMode = 'terminal' | 'sftp'
 
@@ -12,6 +12,11 @@ export interface WorkspaceTab {
   osVersion: string
   prettyName: string
   sessionId?: string
+  lastOffset?: string
+  sessionMode?: SessionBackendMode
+  tmuxName?: string
+  attachTmux?: string
+  connectionState?: TerminalLinkState
 }
 
 const STORAGE_KEY = 'airconnector.tabs.v1'
@@ -51,11 +56,12 @@ export const useTabsStore = defineStore('tabs', () => {
 
   watch([tabs, activeKey], persist, { deep: true })
 
-  function open(host: Host, mode: SessionMode = 'terminal') {
+  function open(host: Host, mode: SessionMode = 'terminal', attachTmux = '') {
     const key = `host-${host.id}`
     const existing = tabs.value.find((tab) => tab.key === key)
     if (existing) {
       existing.host = host
+      if (attachTmux && !existing.sessionId) existing.attachTmux = attachTmux
       if (!existing.osName && host.os_name) {
         existing.osName = host.os_name
         existing.osVersion = host.os_version
@@ -71,6 +77,9 @@ export const useTabsStore = defineStore('tabs', () => {
       osVersion: host.os_version || '',
       prettyName: '',
       sessionId: '',
+      lastOffset: '0',
+      attachTmux,
+      connectionState: 'connecting',
     }
     tabs.value.push(tab)
     activeKey.value = key
@@ -119,6 +128,23 @@ export const useTabsStore = defineStore('tabs', () => {
     if (tab) tab.sessionId = sessionId
   }
 
+  function setSessionOffset(key: string, offset: string) {
+    const tab = tabs.value.find((item) => item.key === key)
+    if (tab) tab.lastOffset = offset
+  }
+
+  function setSessionMeta(key: string, mode: SessionBackendMode, tmuxName: string) {
+    const tab = tabs.value.find((item) => item.key === key)
+    if (!tab) return
+    tab.sessionMode = mode
+    tab.tmuxName = tmuxName
+  }
+
+  function setConnectionState(key: string, state: TerminalLinkState) {
+    const tab = tabs.value.find((item) => item.key === key)
+    if (tab && tab.connectionState !== state) tab.connectionState = state
+  }
+
   return {
     tabs,
     activeKey,
@@ -131,5 +157,8 @@ export const useTabsStore = defineStore('tabs', () => {
     updateOS,
     updateHost,
     setSession,
+    setSessionOffset,
+    setSessionMeta,
+    setConnectionState,
   }
 })

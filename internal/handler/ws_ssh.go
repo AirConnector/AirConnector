@@ -3,25 +3,28 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
-	"golang.org/x/crypto/ssh"
 
 	"airconnector/internal/model"
 	"airconnector/internal/service"
 )
 
+const outputOffsetPrefix = 8
+
 type WSSSHHandler struct {
 	DB  *sql.DB
 	SSH *service.SSHClient
-	PTY *service.PTYManager
+	Hub *service.SessionHub
 }
 
 type wsControl struct {
@@ -32,15 +35,17 @@ type wsControl struct {
 	Enabled bool   `json:"enabled,omitempty"`
 }
 
-type wsPTYSink struct {
-	writeBytes func([]byte) error
+type wsSessionSink struct {
+	writeBytes func([]byte, uint64) error
 	writeText  func(any) error
 	close      func(status int, reason string)
 }
 
-func (s *wsPTYSink) WriteOutput(payload []byte) error { return s.writeBytes(payload) }
-func (s *wsPTYSink) WriteControl(value any) error     { return s.writeText(value) }
-func (s *wsPTYSink) Close(status int, reason string)  { s.close(status, reason) }
+func (s *wsSessionSink) WriteOutput(data []byte, endOffset uint64) error {
+	return s.writeBytes(data, endOffset)
+}
+func (s *wsSessionSink) WriteControl(value any) error    { return s.writeText(value) }
+func (s *wsSessionSink) Close(status int, reason string) { s.close(status, reason) }
 
 func (h *WSSSHHandler) Connect(c *gin.Context) {
 	hostID, err := strconv.ParseInt(c.Param("hostId"), 10, 64)
@@ -61,10 +66,12 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 
 	cols := clamp(parseQueryInt(c, "cols", 120), 20, 500)
 	rows := clamp(parseQueryInt(c, "rows", 36), 5, 200)
-	requestedID := c.Query("session_id")
+	requestedID := strings.TrimSpace(c.Query("session_id"))
+	lastOffset := parseOffset(c.Query("last_offset"))
+	attachTmux := strings.TrimSpace(c.Query("attach_tmux"))
 
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // JWT is carried explicitly in the query string
+		InsecureSkipVerify: true,
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {
@@ -94,21 +101,21 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 		defer writeCancel()
 		return conn.Write(writeCtx, websocket.MessageText, payload)
 	}
-	writeBytes := func(payload []byte) error {
+	writeOutput := func(data []byte, endOffset uint64) error {
+		frame := make([]byte, outputOffsetPrefix+len(data))
+		binary.BigEndian.PutUint64(frame[:outputOffsetPrefix], endOffset)
+		copy(frame[outputOffsetPrefix:], data)
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		writeCtx, writeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer writeCancel()
-		return conn.Write(writeCtx, websocket.MessageBinary, payload)
+		return conn.Write(writeCtx, websocket.MessageBinary, frame)
 	}
-	sink := &wsPTYSink{writeBytes: writeBytes, writeText: writeText, close: closeWS}
+	sink := &wsSessionSink{writeBytes: writeOutput, writeText: writeText, close: closeWS}
 
-	pty, err := h.PTY.Get(requestedID, user.ID, host.ID)
-	if err != nil {
-		pty = nil
-	}
+	managed, getErr := h.Hub.Get(requestedID, user.ID, host.ID)
 	created := false
-	if pty == nil {
+	if getErr != nil {
 		sshClient, dialErr := h.SSH.Dial(ctx, host)
 		if dialErr != nil {
 			var mismatch *service.HostKeyMismatchError
@@ -122,56 +129,28 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 				return
 			}
 			_ = writeText(wsControl{Type: "error", Message: dialErr.Error()})
-			closeWS(int(websocket.StatusInternalError), "ssh connection failed")
+			closeWS(4003, "ssh connection failed")
 			return
 		}
-		pty, err = h.PTY.Create(ctx, user.ID, host.ID, sshClient, cols, rows)
+		managed, err = h.Hub.Create(ctx, user.ID, host, sshClient, cols, rows, attachTmux)
 		if err != nil {
 			_ = sshClient.Close()
 			_ = writeText(wsControl{Type: "error", Message: err.Error()})
-			closeWS(int(websocket.StatusInternalError), "pty creation failed")
+			closeWS(4003, "session creation failed")
 			return
 		}
 		created = true
 	}
 
-	emitOSInfo := func(info *service.OSInfo) error {
-		if info == nil {
-			return nil
-		}
-		return writeText(gin.H{
-			"type":        "os_info",
-			"os_name":     info.Name,
-			"os_version":  info.Version,
-			"pretty_name": info.PrettyName,
-		})
-	}
-	attachErr := pty.Attach(sink, cols, rows, func(snapshot []byte, info *service.OSInfo) error {
-		if err := writeText(gin.H{"type": "session", "session_id": pty.ID}); err != nil {
-			return err
-		}
-		if err := emitOSInfo(info); err != nil {
-			return err
-		}
-		if len(snapshot) > 0 {
-			return writeBytes(snapshot)
-		}
-		return nil
-	})
-	if attachErr != nil {
-		_ = writeText(wsControl{Type: "error", Message: "恢复 PTY 会话失败: " + attachErr.Error()})
-		closeWS(int(websocket.StatusInternalError), "pty attach failed")
+	if err := managed.Attach(sink, lastOffset, cols, rows); err != nil {
+		_ = writeText(wsControl{Type: "error", Message: "恢复会话失败: " + err.Error()})
+		closeWS(4003, "session attach failed")
 		return
 	}
 	if created {
-		go h.probeAndPublish(user, host, pty)
+		go h.probeAndPublish(user, host, managed)
 	}
-	defer pty.Detach(sink)
-
-	metricsCtx, stopMetrics := context.WithCancel(ctx)
-	defer stopMetrics()
-	metricsToggle := make(chan bool, 4)
-	go runSSHMetrics(metricsCtx, pty.Client, metricsToggle, writeText)
+	defer managed.Detach(sink)
 
 	for {
 		messageType, payload, readErr := conn.Read(ctx)
@@ -181,11 +160,13 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 		switch messageType {
 		case websocket.MessageBinary:
 			if len(payload) > 0 {
-				if err := pty.WriteInput(payload); err != nil {
-					cancel()
-					closeWS(int(websocket.StatusAbnormalClosure), "stdin write failed")
-					pty.Detach(sink)
-					return
+				if err := managed.WriteInput(payload); err != nil {
+					if errors.Is(err, service.ErrSessionNotFound) {
+						cancel()
+						closeWS(4003, "session expired")
+						return
+					}
+					// SSH link B may be reconnecting; A remains attached.
 				}
 			}
 		case websocket.MessageText:
@@ -195,28 +176,32 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 			}
 			switch control.Type {
 			case "resize":
-				newCols := clamp(control.Cols, 20, 500)
-				newRows := clamp(control.Rows, 5, 200)
-				_ = pty.Resize(newCols, newRows)
+				managed.Resize(clamp(control.Cols, 20, 500), clamp(control.Rows, 5, 200))
 			case "ping":
 				_ = writeText(wsControl{Type: "pong"})
 			case "metrics_toggle":
-				select {
-				case metricsToggle <- control.Enabled:
-				default:
-				}
+				managed.SetMetrics(control.Enabled)
+			case "retry_ssh":
+				managed.RetrySSH()
 			case "close":
-				h.PTY.Close(pty, 1000, "closed by client")
+				h.Hub.Close(managed, sink)
+				cancel()
+				return
+			case "detach":
+				h.Hub.DetachRemote(managed, sink)
 				cancel()
 				return
 			}
 		}
 	}
-	pty.Detach(sink)
 }
 
-func (h *WSSSHHandler) probeAndPublish(user model.User, host model.Host, pty *service.PTYSession) {
-	info, err := service.ProbeOS(pty.Client)
+func (h *WSSSHHandler) probeAndPublish(user model.User, host model.Host, session *service.ManagedSession) {
+	client := session.ClientSnapshot()
+	if client == nil {
+		return
+	}
+	info, err := service.ProbeOS(client)
 	if err != nil {
 		return
 	}
@@ -226,7 +211,15 @@ func (h *WSSSHHandler) probeAndPublish(user model.User, host model.Host, pty *se
 	); err != nil {
 		return
 	}
-	pty.SetOSInfo(info)
+	session.SetOSInfo(info)
+}
+
+func parseOffset(raw string) uint64 {
+	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return value
 }
 
 func clamp(value, minimum, maximum int) int {
@@ -237,44 +230,4 @@ func clamp(value, minimum, maximum int) int {
 		return maximum
 	}
 	return value
-}
-
-func runSSHMetrics(
-	ctx context.Context,
-	client *ssh.Client,
-	toggle <-chan bool,
-	writeText func(any) error,
-) {
-	ticker := time.NewTicker(4 * time.Second)
-	defer ticker.Stop()
-	enabled := false
-	collect := func() {
-		if !enabled {
-			return
-		}
-		info, err := service.CollectMetrics(ctx, client)
-		if err != nil {
-			return
-		}
-		_ = writeText(gin.H{
-			"type":         "metrics",
-			"load":         info.Load,
-			"mem_used_mb":  info.MemUsedMB,
-			"mem_total_mb": info.MemTotalMB,
-			"disk_percent": info.DiskPercent,
-		})
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case value := <-toggle:
-			enabled = value
-			if enabled {
-				collect()
-			}
-		case <-ticker.C:
-			collect()
-		}
-	}
 }

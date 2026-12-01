@@ -17,9 +17,9 @@ import { getToken } from '@/api/client'
 import { useTerminalPrefsStore } from '@/stores/terminalPrefs'
 import { copyText, readClipboard } from '@/utils/clipboard'
 import { displayHost, formatBytes } from '@/utils/format'
-import type { Host, OSInfo, TerminalMetrics } from '@/types'
+import type { Host, OSInfo, SessionBackendMode, TerminalLinkState, TerminalLinkStatus, TerminalMetrics, TerminalSSHState } from '@/types'
 import HostKeyMismatchDialog from '@/components/HostKeyMismatchDialog.vue'
-import { registerTerminalCloser } from '@/utils/sessionBridge'
+import { registerDetachHandler, registerTerminalCloser } from '@/utils/sessionBridge'
 
 const props = defineProps<{
   host: Host
@@ -27,26 +27,35 @@ const props = defineProps<{
   broadcast?: boolean
   sessionKey: string
   sessionId?: string
+  attachTmux?: string
 }>()
 
 const emit = defineEmits<{
   osInfo: [info: OSInfo]
-  status: [status: ConnectionStatus]
+  status: [status: TerminalLinkStatus]
   data: [data: string]
   focus: []
   session: [sessionId: string]
+  sessionOffset: [offset: string]
+  sessionMeta: [meta: { mode: SessionBackendMode; tmuxName: string }]
 }>()
 
-type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
 type ToastState = { text: string; error: boolean } | null
 
 const prefs = useTerminalPrefsStore()
 const container = ref<HTMLDivElement>()
 const searchInput = ref<HTMLInputElement>()
-const status = ref<ConnectionStatus>('connecting')
+const wsState = ref<'connecting' | 'connected' | 'reconnecting' | 'failed'>('connecting')
+const sshState = ref<TerminalSSHState>('reconnecting')
+const sshAttempt = ref(0)
 const statusMessage = ref('正在建立 SSH 连接…')
+const everConnected = ref(false)
+const inputPaused = ref(false)
+const sessionMode = ref<SessionBackendMode>('raw')
+const tmuxName = ref('')
+const sessionMetaReady = ref(false)
+const sessionEnded = ref(false)
 const toast = ref<ToastState>(null)
-const reconnectNonce = ref(0)
 const searchOpen = ref(false)
 const searchTerm = ref('')
 const searchCaseSensitive = ref(false)
@@ -59,6 +68,7 @@ const currentSessionId = ref(props.sessionId || '')
 const mismatchOpen = ref(false)
 const mismatchExpected = ref('')
 const mismatchActual = ref('')
+const currentAttachTmux = ref(props.attachTmux || '')
 
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
@@ -69,25 +79,73 @@ let fitFrame = 0
 let pingTimer = 0
 let toastTimer = 0
 let manualClose = false
-let hasConnected = false
+const exitReceived = ref(false)
 let unregisterCloser: (() => void) | null = null
+let unregisterDetacher: (() => void) | null = null
 let pendingInput = ''
+let offlineInput = ''
+let inputGuardTimer = 0
+let inputWindowActive = false
+let reconnectTimer = 0
+let autoReconnectAttempt = 0
+let offsetTimer = 0
+let lastOffset = 0n
+const reconnectDelays = [300, 500, 1000, 2000, 4000, 5000]
 const encoder = new TextEncoder()
 
-const statusText = computed(() => {
-  switch (status.value) {
-    case 'connected':
-      return '已连接'
-    case 'connecting':
-      return '连接中'
-    case 'error':
-      return '连接失败'
-    default:
-      return '已断开'
-  }
+const combinedState = computed<TerminalLinkState>(() => {
+  if (sessionEnded.value || mismatchOpen.value || wsState.value === 'failed' || sshState.value === 'failed') return 'failed'
+  if (wsState.value === 'connected' && sshState.value === 'connected') return 'connected'
+  if (!everConnected.value && wsState.value === 'connecting') return 'connecting'
+  return 'reconnecting'
 })
 
-const showReconnectBar = computed(() => !mismatchOpen.value && (status.value === 'error' || status.value === 'disconnected'))
+const statusText = computed(() => {
+  if (sessionEnded.value) return '远程会话已结束'
+  if (mismatchOpen.value) return 'SSH 主机指纹已变更'
+  if (sshState.value === 'failed') return '目标机连接超时'
+  if (wsState.value === 'reconnecting') {
+    return inputPaused.value ? '网络中断，已暂停输入' : '网络波动，重连中...'
+  }
+  if (sshState.value === 'reconnecting') {
+    return `目标机重连中${sshAttempt.value ? ` (第 ${sshAttempt.value} 次)` : ''}...`
+  }
+  if (wsState.value === 'connected' && sshState.value === 'connected') return '已连接'
+  if (wsState.value === 'failed') return '连接失败'
+  return '连接中'
+})
+
+const statusTone = computed(() => {
+  if (combinedState.value === 'failed') return 'failed'
+  if (combinedState.value === 'connected') return 'connected'
+  return 'reconnecting'
+})
+
+const canRetry = computed(() =>
+  !mismatchOpen.value && (sshState.value === 'failed' || wsState.value === 'failed'),
+)
+const modeLabel = computed(() => {
+  if (!sessionMetaReady.value) return ''
+  if (sessionMode.value === 'tmux') return 'tmux 持久会话'
+  if (sessionMode.value === 'screen') return 'screen 持久会话'
+  return '普通会话'
+})
+const modeHint = computed(() =>
+  sessionMode.value === 'raw'
+    ? '目标机未安装 tmux/screen，断线后将自动重连并新建 Shell'
+    : `会话托管于远端 ${sessionMode.value}${tmuxName.value ? ` · ${tmuxName.value}` : ''}`,
+)
+
+watch([combinedState, sshAttempt, statusMessage], () => {
+  emit('status', {
+    state: combinedState.value,
+    wsState: wsState.value,
+    sshState: sshState.value,
+    attempt: sshAttempt.value,
+    message: statusMessage.value,
+  })
+}, { immediate: true })
+
 const endpoint = computed(() => displayHost(props.host.host, props.host.port))
 const memPercent = computed(() => {
   if (!metrics.value || !metrics.value.mem_total_mb) return 0
@@ -108,12 +166,6 @@ function percentTone(value: number): string {
 
 function writeSystemMessage(message: string, color = '33') {
   terminal?.write(`\r\n\x1b[${color}m[AirConnector] ${message}\x1b[0m\r\n`)
-}
-
-function setStatus(next: ConnectionStatus, message = '') {
-  status.value = next
-  statusMessage.value = message
-  emit('status', next)
 }
 
 function showToast(text: string, error = false) {
@@ -155,28 +207,125 @@ function sendMetricsToggle(enabled: boolean) {
   sendControl({ type: 'metrics_toggle', enabled })
 }
 
+function isWritable() {
+  return Boolean(socket && socket.readyState === WebSocket.OPEN && wsState.value === 'connected' && sshState.value === 'connected')
+}
+
+function publishOffset(force = false) {
+  const value = String(lastOffset)
+  if (force) {
+    window.clearTimeout(offsetTimer)
+    offsetTimer = 0
+    emit('sessionOffset', value)
+    return
+  }
+  if (offsetTimer) return
+  offsetTimer = window.setTimeout(() => {
+    offsetTimer = 0
+    emit('sessionOffset', String(lastOffset))
+  }, 500)
+}
+
+function flushOffset() {
+  publishOffset(true)
+}
+
+function beginInputGuard() {
+  if (!everConnected.value || inputWindowActive || inputPaused.value) return
+  offlineInput = ''
+  inputPaused.value = false
+  inputWindowActive = true
+  window.clearTimeout(inputGuardTimer)
+  inputGuardTimer = window.setTimeout(() => {
+    inputWindowActive = false
+    offlineInput = ''
+    inputPaused.value = true
+    statusMessage.value = '网络中断，已暂停输入'
+  }, 3000)
+}
+
+function flushInputOnOpen() {
+  window.clearTimeout(inputGuardTimer)
+  inputGuardTimer = 0
+  inputWindowActive = false
+  inputPaused.value = false
+  const queued = pendingInput + offlineInput
+  pendingInput = ''
+  offlineInput = ''
+  if (!queued || !socket || socket.readyState !== WebSocket.OPEN) return
+  try {
+    socket.send(encoder.encode(queued))
+  } catch {
+    // The connection can close between onopen and this flush.
+  }
+}
+
 function sendInput(data: string) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (socket?.readyState === WebSocket.OPEN && wsState.value === 'connected' && sshState.value === 'connected') {
+    socket.send(encoder.encode(data))
+    return
+  }
+  if (!everConnected.value) {
     if (pendingInput.length + data.length <= 64 * 1024) pendingInput += data
     return
   }
-  socket.send(encoder.encode(data))
+  if (inputWindowActive && wsState.value === 'reconnecting') {
+    if (offlineInput.length + data.length <= 4096) offlineInput += data
+    return
+  }
+  if (wsState.value === 'reconnecting' && inputPaused.value) return
+  // While link B is reconnecting, link A is still up but the remote PTY has no
+  // stdin. Dropping input is safer than replaying blind keystrokes later.
 }
 
-function connect() {
-  if (!terminal) return
-  manualClose = false
-  socket?.close()
-  socket = null
-  setStatus('connecting', '正在建立 SSH 连接…')
+function scheduleReconnect() {
+  if (manualClose || exitReceived.value || mismatchOpen.value) return
+  if (reconnectTimer) return
+  const delay = reconnectDelays[Math.min(autoReconnectAttempt, reconnectDelays.length - 1)]
+  autoReconnectAttempt += 1
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = 0
+    connect(true)
+  }, delay)
+}
+
+function startReconnect() {
+  if (manualClose || exitReceived.value || mismatchOpen.value) return
+  if (everConnected.value) beginInputGuard()
+  wsState.value = 'reconnecting'
+  statusMessage.value = inputPaused.value ? '网络中断，已暂停输入' : '网络波动，重连中...'
+  scheduleReconnect()
+}
+
+function connect(auto = false) {
+  if (!terminal || manualClose) return
+  if (socket && (socket.readyState === WebSocket.CONNECTING)) return
+  window.clearTimeout(reconnectTimer)
+  reconnectTimer = 0
+  if (socket) {
+    const previous = socket
+    socket = null
+    previous.onclose = null
+    try {
+      previous.close()
+    } catch {
+      // Already closed.
+    }
+  }
+  wsState.value = auto ? 'reconnecting' : (everConnected.value ? 'reconnecting' : 'connecting')
+  statusMessage.value = auto
+    ? (inputPaused.value ? '网络中断，已暂停输入' : '网络波动，重连中...')
+    : (everConnected.value ? '正在恢复 SSH 链路…' : '正在建立 SSH 连接…')
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const params = new URLSearchParams({
     token: getToken(),
     cols: String(terminal.cols || 120),
     rows: String(terminal.rows || 36),
+    last_offset: String(lastOffset),
   })
   if (currentSessionId.value) params.set('session_id', currentSessionId.value)
+  if (currentAttachTmux.value) params.set('attach_tmux', currentAttachTmux.value)
   const url = `${protocol}//${window.location.host}/api/ws/ssh/${props.host.id}?${params.toString()}`
 
   let current: WebSocket
@@ -184,7 +333,8 @@ function connect() {
     current = new WebSocket(url)
     socket = current
   } catch {
-    setStatus('error', '无法创建 WebSocket 连接')
+    wsState.value = 'failed'
+    statusMessage.value = '无法创建 WebSocket 连接'
     writeSystemMessage('无法创建 WebSocket 连接', '31')
     return
   }
@@ -192,19 +342,16 @@ function connect() {
 
   current.onopen = () => {
     if (socket !== current) return
-    hasConnected = true
-    setStatus('connected', 'SSH 会话已建立')
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = 0
+    autoReconnectAttempt = 0
+    everConnected.value = true
+    wsState.value = 'connected'
+    statusMessage.value = 'SSH 会话已连接'
+    flushInputOnOpen()
     terminal?.focus()
     sendResize()
     sendMetricsToggle(props.visible && pageVisible.value && metricsEnabled.value)
-    if (pendingInput) {
-      try {
-        socket.send(encoder.encode(pendingInput))
-        pendingInput = ''
-      } catch {
-        // Keep the pending input for the next successful connection.
-      }
-    }
     window.clearInterval(pingTimer)
     pingTimer = window.setInterval(() => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }))
@@ -214,7 +361,13 @@ function connect() {
   current.onmessage = (event) => {
     if (socket !== current) return
     if (event.data instanceof ArrayBuffer) {
-      terminal?.write(new Uint8Array(event.data))
+      const buffer = event.data
+      if (buffer.byteLength < 8) return
+      const view = new DataView(buffer)
+      lastOffset = view.getBigUint64(0, false)
+      const payload = new Uint8Array(buffer, 8)
+      if (payload.length > 0) terminal?.write(payload)
+      publishOffset()
       return
     }
     if (typeof event.data !== 'string') return
@@ -230,19 +383,51 @@ function connect() {
         mem_total_mb?: number
         disk_percent?: number
         session_id?: string
+        mode?: SessionBackendMode
+        tmux_name?: string
+        state?: string
+        attempt?: number
         expected?: string
         actual?: string
       }
-      if (message.type === 'session' && message.session_id) {
+      if (message.type === 'session_meta' && message.session_id) {
         currentSessionId.value = message.session_id
+        currentAttachTmux.value = ''
+        sessionMode.value = message.mode || 'raw'
+        tmuxName.value = message.tmux_name || ''
+        sessionMetaReady.value = true
+        sessionEnded.value = false
         emit('session', message.session_id)
+        emit('sessionMeta', { mode: sessionMode.value, tmuxName: tmuxName.value })
+      } else if (message.type === 'ssh_state') {
+        if (message.state === 'connected') {
+          sshState.value = 'connected'
+          sshAttempt.value = 0
+          statusMessage.value = message.message || '目标服务器连接已恢复'
+        } else if (message.state === 'failed') {
+          sshState.value = 'failed'
+          sshAttempt.value = message.attempt || sshAttempt.value
+          statusMessage.value = message.message || '目标服务器重连超时'
+          metrics.value = null
+        } else {
+          sshState.value = 'reconnecting'
+          sshAttempt.value = message.attempt || 0
+          statusMessage.value = message.message || '目标机重连中...'
+          metrics.value = null
+        }
+      } else if (message.type === 'buffer_reset') {
+        terminal?.reset()
+        lastOffset = 0n
+        publishOffset(true)
       } else if (message.type === 'host_key_mismatch') {
         mismatchExpected.value = message.expected || ''
         mismatchActual.value = message.actual || ''
         mismatchOpen.value = true
+        wsState.value = 'failed'
+        sshState.value = 'failed'
         currentSessionId.value = ''
         emit('session', '')
-        setStatus('error', 'SSH 主机指纹已变更，等待安全确认')
+        statusMessage.value = 'SSH 主机指纹已变更，等待安全确认'
       } else if (message.type === 'os_info' && message.os_name) {
         emit('osInfo', {
           os_name: message.os_name || '',
@@ -257,14 +442,21 @@ function connect() {
           disk_percent: Number(message.disk_percent || 0),
         }
       } else if (message.type === 'error') {
-        const text = message.message || 'SSH 连接失败'
-        setStatus('error', text)
-        writeSystemMessage(text, '31')
+        statusMessage.value = message.message || 'SSH 连接失败'
+        writeSystemMessage(statusMessage.value, '31')
       } else if (message.type === 'exit') {
+        exitReceived.value = true
+        sessionEnded.value = true
+        wsState.value = 'failed'
         currentSessionId.value = ''
+        currentAttachTmux.value = ''
+        lastOffset = 0n
         emit('session', '')
-        setStatus('disconnected', message.message || '远程会话已结束')
-        writeSystemMessage(message.message || '远程会话已结束', '33')
+        publishOffset(true)
+        statusMessage.value = message.message || '远程会话已结束'
+        writeSystemMessage(statusMessage.value, '33')
+        window.clearTimeout(reconnectTimer)
+        window.clearTimeout(inputGuardTimer)
       }
     } catch {
       // Ignore malformed control frames from the network.
@@ -273,35 +465,62 @@ function connect() {
 
   current.onerror = () => {
     if (socket !== current) return
-    if (status.value !== 'disconnected') {
-      setStatus('error', 'WebSocket 连接异常，请检查网络或重新登录')
-    }
+    statusMessage.value = 'WebSocket 连接异常，正在尝试恢复'
   }
 
-  current.onclose = () => {
+  current.onclose = (event) => {
     if (socket !== current) return
     window.clearInterval(pingTimer)
     metrics.value = null
-    if (manualClose) return
-    if (status.value !== 'error' && status.value !== 'disconnected') {
-      setStatus('disconnected', hasConnected ? 'SSH 会话已断开' : '无法连接到 SSH 服务')
+    if (manualClose || exitReceived.value || mismatchOpen.value) return
+    if (event.code === 4001 || event.code === 4003 || event.code === 1008) {
+      wsState.value = 'failed'
+      sshState.value = 'failed'
+      statusMessage.value = event.code === 1008
+        ? 'SSH 主机指纹校验失败'
+        : '登录状态或会话权限已失效'
+      return
     }
-    if (props.visible) terminal?.focus()
+    startReconnect()
   }
 }
 
+function triggerImmediateReconnect() {
+  if (manualClose || wsState.value !== 'reconnecting') return
+  window.clearTimeout(reconnectTimer)
+  reconnectTimer = 0
+  connect(true)
+}
+
 function reconnect() {
-  if (!terminal || status.value === 'connecting') return
-  reconnectNonce.value++
-  socket?.close()
-  socket = null
-  terminal.reset()
-  terminal.write(
-    '\x1b[2J\x1b[H\x1b[38;2;46;211;182m╭──────────────────────────────────────────────╮\x1b[0m\r\n' +
-      `\x1b[38;2;46;211;182m│\x1b[0m  \x1b[38;2;200;225;236m正在重新连接 ${props.host.name}\x1b[0m\r\n` +
-      '\x1b[38;2;46;211;182m╰──────────────────────────────────────────────╯\x1b[0m\r\n\r\n',
-  )
-  connect()
+  if (!terminal) return
+  manualClose = false
+  exitReceived.value = false
+  sessionEnded.value = false
+  if (socket) {
+    const previous = socket
+    socket = null
+    previous.onclose = null
+    try {
+      previous.close()
+    } catch {
+      // Already closed.
+    }
+  }
+  wsState.value = everConnected.value ? 'reconnecting' : 'connecting'
+  statusMessage.value = '正在重新连接 SSH 链路…'
+  connect(false)
+}
+
+function retryLink() {
+  if (socket?.readyState === WebSocket.OPEN && sshState.value === 'failed') {
+    sendControl({ type: 'retry_ssh' })
+    sshState.value = 'reconnecting'
+    sshAttempt.value = 0
+    statusMessage.value = '正在重新建立目标机连接…'
+    return
+  }
+  reconnect()
 }
 
 async function copySelection(silent = false) {
@@ -421,9 +640,18 @@ function exportLog() {
   showToast(`已导出 ${buffer.length} 行终端日志`)
 }
 
+function stopClientTimers() {
+  window.clearInterval(pingTimer)
+  pingTimer = 0
+  window.clearTimeout(reconnectTimer)
+  reconnectTimer = 0
+  window.clearTimeout(inputGuardTimer)
+  inputGuardTimer = 0
+}
+
 function closeSession() {
   manualClose = true
-  window.clearInterval(pingTimer)
+  stopClientTimers()
   const activeSocket = socket
   socket = null
   if (activeSocket?.readyState === WebSocket.OPEN) {
@@ -437,8 +665,36 @@ function closeSession() {
     activeSocket?.close()
   }
   currentSessionId.value = ''
+  currentAttachTmux.value = ''
   pendingInput = ''
+  offlineInput = ''
+  lastOffset = 0n
   emit('session', '')
+  publishOffset(true)
+}
+
+function detachSession() {
+  manualClose = true
+  stopClientTimers()
+  const activeSocket = socket
+  socket = null
+  if (activeSocket?.readyState === WebSocket.OPEN) {
+    try {
+      activeSocket.send(JSON.stringify({ type: 'detach' }))
+    } catch {
+      // The socket may already be closing.
+    }
+    activeSocket.close(1000, 'detached')
+  } else {
+    activeSocket?.close()
+  }
+  currentSessionId.value = ''
+  currentAttachTmux.value = ''
+  pendingInput = ''
+  offlineInput = ''
+  lastOffset = 0n
+  emit('session', '')
+  publishOffset(true)
 }
 
 function onHostKeyTrusted() {
@@ -446,8 +702,16 @@ function onHostKeyTrusted() {
   mismatchExpected.value = ''
   mismatchActual.value = ''
   currentSessionId.value = ''
-  emit('session', '')
-  reconnect()
+  currentAttachTmux.value = ''
+  lastOffset = 0n
+  terminal?.reset()
+  publishOffset(true)
+  manualClose = false
+  exitReceived.value = false
+  sessionEnded.value = false
+  wsState.value = 'connecting'
+  statusMessage.value = '正在建立新的 SSH 连接…'
+  connect(false)
 }
 
 function toggleMetrics() {
@@ -568,6 +832,16 @@ watch(pageVisible, (visible) => {
 
 function onVisibilityChange() {
   pageVisible.value = !document.hidden
+  if (document.hidden) flushOffset()
+  else if (wsState.value === 'reconnecting') triggerImmediateReconnect()
+}
+
+function onOnline() {
+  triggerImmediateReconnect()
+}
+
+function onPageHide() {
+  flushOffset()
 }
 
 
@@ -575,6 +849,11 @@ watch(
   () => props.host.id,
   () => {
     if (currentSessionId.value) closeSession()
+    currentSessionId.value = ''
+    currentAttachTmux.value = ''
+    lastOffset = 0n
+    sessionMetaReady.value = false
+    terminal?.reset()
     reconnect()
   },
 )
@@ -587,21 +866,31 @@ watch(
 onMounted(() => {
   createTerminal()
   unregisterCloser = registerTerminalCloser(props.sessionKey, closeSession)
+  unregisterDetacher = registerDetachHandler(props.sessionKey, detachSession)
   void document.fonts?.ready.then(() => scheduleFit())
   window.addEventListener('focus', scheduleFit)
+  window.addEventListener('online', onOnline)
+  window.addEventListener('pagehide', onPageHide)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   manualClose = true
-  window.clearInterval(pingTimer)
+  flushOffset()
+  stopClientTimers()
   window.clearTimeout(toastTimer)
+  window.clearTimeout(offsetTimer)
   cancelAnimationFrame(fitFrame)
   window.removeEventListener('focus', scheduleFit)
+  window.removeEventListener('online', onOnline)
+  window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   unregisterCloser?.()
   unregisterCloser = null
+  unregisterDetacher?.()
+  unregisterDetacher = null
   pendingInput = ''
+  offlineInput = ''
   resizeObserver?.disconnect()
   sendMetricsToggle(false)
   socket?.close()
@@ -628,26 +917,14 @@ defineExpose({
   fit: scheduleFit,
   reconnect,
   closeSession,
+  detachSession,
+  isWritable,
 })
 </script>
 
 
 <template>
   <div class="terminal-shell" :class="{ 'broadcasting': broadcast }">
-    <Transition name="reconnect-bar">
-      <div v-if="showReconnectBar" class="reconnect-bar">
-        <span class="reconnect-icon"><el-icon><Connection /></el-icon></span>
-        <div class="reconnect-copy">
-          <strong>{{ status === 'error' ? 'SSH 连接异常' : 'SSH 会话已断开' }}</strong>
-          <span>{{ statusMessage || '目标主机或网络不可用' }}</span>
-        </div>
-        <button type="button" class="reconnect-action" @click="reconnect">
-          <el-icon><RefreshRight /></el-icon>
-          一键重连
-        </button>
-      </div>
-    </Transition>
-
     <Transition name="search-panel">
       <div
         v-if="searchOpen"
@@ -745,8 +1022,13 @@ defineExpose({
 
     <footer class="terminal-status">
       <div class="status-left">
-        <span class="connection-dot" :class="status" />
-        <span class="status-label">{{ statusText }}</span>
+        <span class="connection-dot" :class="statusTone" />
+        <span class="status-label" :title="statusMessage">{{ statusText }}</span>
+        <button v-if="canRetry" type="button" class="inline-retry" @click="retryLink">
+          <el-icon><RefreshRight /></el-icon>
+          重试
+        </button>
+        <span v-if="modeLabel" class="session-mode-badge" :class="sessionMode" :title="modeHint">{{ modeLabel }}</span>
         <span class="status-divider" />
         <span class="endpoint mono">{{ endpoint }}</span>
         <span class="status-divider" />
@@ -769,7 +1051,7 @@ defineExpose({
         </button>
         <span class="status-divider" />
         <span>选中即复制 · 右键粘贴</span>
-        <span class="reconnect-index mono" :title="`重连次数 ${reconnectNonce}`">ssh</span>
+        <span class="reconnect-index mono" :class="statusTone" :title="`链路 A：${wsState}；链路 B：${sshState}`">A/B</span>
       </div>
     </footer>
 
@@ -883,14 +1165,61 @@ defineExpose({
   box-shadow: 0 0 0 3px rgba(46, 211, 182, 0.09);
 }
 
-.connection-dot.error {
+.connection-dot.reconnecting {
+  background: #e3ae52;
+  animation: connection-breathe 1.2s ease-in-out infinite;
+}
+
+.connection-dot.failed {
   background: #ef6c74;
   box-shadow: 0 0 0 3px rgba(239, 108, 116, 0.09);
 }
 
-.connection-dot.disconnected {
-  background: #657f92;
-  box-shadow: none;
+@keyframes connection-breathe {
+  50% { opacity: .35; box-shadow: 0 0 0 4px rgba(227, 174, 82, .12); }
+}
+
+.status-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-retry {
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid rgba(239, 108, 116, .35);
+  border-radius: 4px;
+  background: rgba(239, 108, 116, .1);
+  color: #f0a1a6;
+  font-size: 7.5px;
+  cursor: pointer;
+}
+
+.inline-retry:hover {
+  background: rgba(239, 108, 116, .2);
+}
+
+.session-mode-badge {
+  flex: 0 0 auto;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: #102c28;
+  color: #4cb4a1;
+  font-size: 7px;
+}
+
+.session-mode-badge.raw {
+  background: #222b34;
+  color: #8b9ba6;
+}
+
+.session-mode-badge.screen {
+  background: #2b281d;
+  color: #baa163;
 }
 
 .status-label {
@@ -934,13 +1263,23 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
+  width: 24px;
   height: 16px;
   border-radius: 4px;
   background: #0f2c29;
   color: #3e9e8d;
   font-size: 7px;
   letter-spacing: 0.03em;
+}
+
+.reconnect-index.reconnecting {
+  background: #2c281b;
+  color: #c3a45d;
+}
+
+.reconnect-index.failed {
+  background: #2d1b1e;
+  color: #c8797e;
 }
 
 .term-toast {

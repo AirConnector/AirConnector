@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     os_version TEXT DEFAULT '',
     remark TEXT DEFAULT '',
     host_key_fingerprint TEXT DEFAULT '',
+    persist_session INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -174,6 +175,14 @@ CREATE INDEX IF NOT EXISTS idx_cmd_targets_match ON command_os_targets(os_name, 
 		"hosts",
 		"host_key_fingerprint",
 		"TEXT DEFAULT ''",
+	); err != nil {
+		return err
+	}
+	if err := ensureColumn(
+		database,
+		"hosts",
+		"persist_session",
+		"INTEGER NOT NULL DEFAULT 1",
 	); err != nil {
 		return err
 	}

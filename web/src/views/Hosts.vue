@@ -27,7 +27,7 @@ import { displayHost, formatDate, relativeTime } from '@/utils/format'
 import HostDialog from '@/components/HostDialog.vue'
 import ImportSSHConfigDialog from '@/components/ImportSSHConfigDialog.vue'
 import DeployKeyDialog from '@/components/DeployKeyDialog.vue'
-import type { Credential, Host, HostPingResult } from '@/types'
+import type { Credential, Host, HostPingResult, TmuxSession } from '@/types'
 
 const router = useRouter()
 const tabsStore = useTabsStore()
@@ -44,6 +44,10 @@ const compact = ref(window.matchMedia('(max-width: 900px)').matches)
 const importOpen = ref(false)
 const deployOpen = ref(false)
 const deployTarget = ref<Host | null>(null)
+const suspendedOpen = ref(false)
+const suspendedHost = ref<Host | null>(null)
+const suspendedSessions = ref<TmuxSession[]>([])
+const suspendedLoading = ref(false)
 const pinging = ref(false)
 const pingResults = ref<Record<number, HostPingResult>>({})
 
@@ -144,9 +148,67 @@ function openEdit(host: Host) {
   dialogOpen.value = true
 }
 
-function connect(host: Host, mode: 'terminal' | 'sftp' = 'terminal') {
-  tabsStore.open(host, mode)
+function openWorkspaceTab(host: Host, mode: 'terminal' | 'sftp' = 'terminal', attachTmux = '') {
+  tabsStore.open(host, mode, attachTmux)
   void router.push('/workspace')
+}
+
+async function connect(host: Host, mode: 'terminal' | 'sftp' = 'terminal') {
+  if (mode === 'sftp' || !host.persist_session || tabsStore.tabs.some((tab) => tab.host.id === host.id)) {
+    openWorkspaceTab(host, mode)
+    return
+  }
+  suspendedLoading.value = true
+  try {
+    const sessions = await hostsApi.tmuxSessions(host.id)
+    if (sessions.length) {
+      suspendedHost.value = host
+      suspendedSessions.value = sessions
+      suspendedOpen.value = true
+      return
+    }
+  } catch {
+    // Discovery is a convenience; fall back to a normal new session.
+  } finally {
+    suspendedLoading.value = false
+  }
+  openWorkspaceTab(host, mode)
+}
+
+function openNewSession() {
+  const host = suspendedHost.value
+  if (!host) return
+  suspendedOpen.value = false
+  openWorkspaceTab(host, 'terminal')
+}
+
+function resumeSuspended(session: TmuxSession) {
+  const host = suspendedHost.value
+  if (!host) return
+  suspendedOpen.value = false
+  openWorkspaceTab(host, 'terminal', session.name)
+}
+
+async function deleteSuspended(session: TmuxSession) {
+  const host = suspendedHost.value
+  if (!host) return
+  try {
+    await ElMessageBox.confirm(`删除目标机 tmux 挂起会话「${session.name}」？正在其中运行的任务也会被终止。`, '删除挂起会话', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+    })
+    await hostsApi.deleteTmuxSession(host.id, session.name)
+    suspendedSessions.value = suspendedSessions.value.filter((item) => item.name !== session.name)
+    ElMessage.success('挂起会话已删除')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(apiError(error))
+  }
+}
+
+function sessionCreatedAt(created: number) {
+  return created > 0 ? formatDate(new Date(created * 1000).toISOString()) : '—'
 }
 
 function onSaved() {
@@ -366,6 +428,28 @@ onBeforeUnmount(() => {
     </section>
 
     <HostDialog v-model="dialogOpen" :host="editingHost" :groups="groupNames" :credentials="credentials" @saved="onSaved" />
+
+    <el-dialog v-model="suspendedOpen" title="发现挂起的 tmux 会话" width="590px" append-to-body>
+      <div class="suspended-intro">
+        <strong>{{ suspendedHost?.name }}</strong>
+        <span>以下会话仍在目标机后台运行。恢复会话会自动接管现有 tmux；也可以新建一个独立会话。</span>
+      </div>
+      <div v-loading="suspendedLoading" class="suspended-list">
+        <article v-for="session in suspendedSessions" :key="session.name" class="suspended-row">
+          <span class="suspended-mark">tmux</span>
+          <div class="suspended-copy">
+            <strong>{{ session.name }}</strong>
+            <span>创建于 {{ sessionCreatedAt(session.created) }}{{ session.attached ? ' · 已有客户端连接' : '' }}</span>
+          </div>
+          <el-button size="small" type="primary" @click="resumeSuspended(session)">恢复挂起会话</el-button>
+          <el-button size="small" type="danger" plain :icon="Delete" @click="deleteSuspended(session)" />
+        </article>
+      </div>
+      <template #footer>
+        <el-button @click="suspendedOpen = false">取消</el-button>
+        <el-button @click="openNewSession">新建独立会话</el-button>
+      </template>
+    </el-dialog>
     <ImportSSHConfigDialog v-model="importOpen" :credentials="credentials" :groups="groupNames" @imported="onSaved" />
     <DeployKeyDialog v-model="deployOpen" :host="deployTarget" :credentials="credentials" @deployed="onSaved" />
   </div>

@@ -14,14 +14,16 @@ import (
 
 // Config contains the process-level settings required by the application.
 type Config struct {
-	MasterKey       []byte
-	JWTSecret       []byte
-	ListenAddr      string
-	DBPath          string
-	InitAdminUser   string
-	InitAdminPass   string
-	TrustedProxies  []string
-	PTYGraceSeconds int
+	MasterKey                  []byte
+	JWTSecret                  []byte
+	ListenAddr                 string
+	DBPath                     string
+	InitAdminUser              string
+	InitAdminPass              string
+	TrustedProxies             []string
+	PTYGraceSeconds            int
+	PTYBufferKB                int
+	SSHReconnectTimeoutSeconds int
 }
 
 // Load reads and validates all environment configuration. It intentionally
@@ -37,22 +39,38 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid APP_MASTER_KEY: %w", err)
 	}
 
-	ptyGrace, err := envInt("APP_PTY_GRACE_SECONDS", 60)
+	ptyGrace, err := envInt("APP_PTY_GRACE_SECONDS", 120)
 	if err != nil {
 		return nil, fmt.Errorf("invalid APP_PTY_GRACE_SECONDS: %w", err)
 	}
 	if ptyGrace < 0 || ptyGrace > 86400 {
 		return nil, errors.New("APP_PTY_GRACE_SECONDS must be between 0 and 86400")
 	}
+	ptyBufferKB, err := envInt("APP_PTY_BUFFER_KB", 512)
+	if err != nil {
+		return nil, fmt.Errorf("invalid APP_PTY_BUFFER_KB: %w", err)
+	}
+	if ptyBufferKB < 16 || ptyBufferKB > 16384 {
+		return nil, errors.New("APP_PTY_BUFFER_KB must be between 16 and 16384")
+	}
+	sshReconnectTimeout, err := envInt("APP_SSH_RECONNECT_TIMEOUT_SECONDS", 300)
+	if err != nil {
+		return nil, fmt.Errorf("invalid APP_SSH_RECONNECT_TIMEOUT_SECONDS: %w", err)
+	}
+	if sshReconnectTimeout < 1 || sshReconnectTimeout > 86400 {
+		return nil, errors.New("APP_SSH_RECONNECT_TIMEOUT_SECONDS must be between 1 and 86400")
+	}
 
 	cfg := &Config{
-		MasterKey:       masterKey,
-		ListenAddr:      envOr("APP_LISTEN_ADDR", ":8080"),
-		DBPath:          envOr("APP_DB_PATH", "./data/webssh.db"),
-		InitAdminUser:   envOr("APP_INIT_ADMIN_USER", "admin"),
-		InitAdminPass:   os.Getenv("APP_INIT_ADMIN_PASS"),
-		TrustedProxies:  parseList(os.Getenv("APP_TRUSTED_PROXIES")),
-		PTYGraceSeconds: ptyGrace,
+		MasterKey:                  masterKey,
+		ListenAddr:                 envOr("APP_LISTEN_ADDR", ":8080"),
+		DBPath:                     envOr("APP_DB_PATH", "./data/webssh.db"),
+		InitAdminUser:              envOr("APP_INIT_ADMIN_USER", "admin"),
+		InitAdminPass:              os.Getenv("APP_INIT_ADMIN_PASS"),
+		TrustedProxies:             parseList(os.Getenv("APP_TRUSTED_PROXIES")),
+		PTYGraceSeconds:            ptyGrace,
+		PTYBufferKB:                ptyBufferKB,
+		SSHReconnectTimeoutSeconds: sshReconnectTimeout,
 	}
 
 	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {

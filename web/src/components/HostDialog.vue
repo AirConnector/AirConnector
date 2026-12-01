@@ -35,6 +35,7 @@ const form = reactive<HostPayload>({
   os_name: '',
   os_version: '',
   remark: '',
+  persist_session: true,
 })
 
 const isEdit = computed(() => Boolean(props.host))
@@ -89,6 +90,7 @@ watch(
     form.os_name = host?.os_name || ''
     form.os_version = host?.os_version || ''
     form.remark = host?.remark || ''
+    form.persist_session = host?.persist_session !== false
     formRef.value?.clearValidate()
   },
 )
@@ -343,6 +345,32 @@ async function submit() {
 
 .credential-select {
   width: 100%;
+}
+
+.persist-switch {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid #e4ecef;
+  background: #f9fbfc;
+}
+
+.persist-switch strong {
+  display: block;
+  color: #506879;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.persist-switch span {
+  display: block;
+  margin-top: 3px;
+  color: #93a2ae;
+  font-size: 8px;
+  line-height: 1.55;
 }
 
 .vault-binding {
