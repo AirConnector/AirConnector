@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,12 +22,39 @@ import (
 	"airconnector/internal/service"
 )
 
+func envInt(name string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func testSSHHost() string {
+	if value := strings.TrimSpace(os.Getenv("AIRCONNECTOR_TEST_SSH_HOST")); value != "" {
+		return value
+	}
+	return "127.0.0.1"
+}
+
 func requireSSHTestbed(t *testing.T) int {
 	t.Helper()
 	if os.Getenv("AIRCONNECTOR_TEST_SSH") != "1" {
 		t.Skip("set AIRCONNECTOR_TEST_SSH=1 to run the SSH/SFTP testbed suite")
 	}
-	return 2222
+	return envInt("AIRCONNECTOR_TEST_SSH_PORT", 2222)
+}
+
+func alpineTestPort() int {
+	return envInt("AIRCONNECTOR_TEST_ALPINE_PORT", 2223)
+}
+
+func screenTestPort() int {
+	return envInt("AIRCONNECTOR_TEST_SCREEN_PORT", 2224)
 }
 
 type wsFrame struct {
@@ -181,8 +209,13 @@ func connectedState(controls []map[string]any) bool {
 
 func (e *apiTestEnv) createSSHHost(t *testing.T, token, name string, persist bool) int64 {
 	t.Helper()
+	return e.createSSHHostAt(t, token, name, testSSHHost(), requireSSHTestbed(t), persist)
+}
+
+func (e *apiTestEnv) createSSHHostAt(t *testing.T, token, name, host string, port int, persist bool) int64 {
+	t.Helper()
 	response := e.request(http.MethodPost, "/api/hosts", token, map[string]any{
-		"name": name, "host": "127.0.0.1", "port": requireSSHTestbed(t), "username": "acctest",
+		"name": name, "host": host, "port": port, "username": "acctest",
 		"auth_type": "password", "password": "AcTest!2345", "persist_session": persist,
 	}, nil)
 	if response.status != http.StatusCreated {
@@ -220,8 +253,13 @@ func TestSSHWebSocketIncrementalResumeMetricsAndDetach(t *testing.T) {
 			}
 		}
 		if control["type"] == "os_info" {
-			if control["os_name"] != "debian" || control["os_version"] != "11" {
-				t.Fatalf("unexpected os_info: %v", control)
+			expectedName := strings.TrimSpace(os.Getenv("AIRCONNECTOR_TEST_EXPECT_OS"))
+			expectedVersion := strings.TrimSpace(os.Getenv("AIRCONNECTOR_TEST_EXPECT_OS_VERSION"))
+			if expectedName != "" && control["os_name"] != expectedName {
+				t.Fatalf("unexpected os_info name: %v (want %s)", control, expectedName)
+			}
+			if expectedVersion != "" && control["os_version"] != expectedVersion {
+				t.Fatalf("unexpected os_info version: %v (want %s)", control, expectedVersion)
 			}
 		}
 	}
@@ -974,4 +1012,159 @@ func TestSSHRawModeReconnectRebuildsShell(t *testing.T) {
 		t.Fatalf("raw reconnect recovery notice missing: %q", output)
 	}
 	probe.sendText(map[string]any{"type": "close"})
+}
+
+func TestDockerAlpineRawModeAndNohupFallback(t *testing.T) {
+	if os.Getenv("AIRCONNECTOR_TEST_ALPINE_PORT") == "" {
+		t.Skip("set AIRCONNECTOR_TEST_ALPINE_PORT to run the Alpine raw-mode case")
+	}
+	requireSSHTestbed(t)
+	env := newAPITestEnv(t, nil)
+	token := env.mustLogin("userA", "UserAPass123!")
+	hostID := env.createSSHHostAt(t, token, "alpine-raw", testSSHHost(), alpineTestPort(), true)
+
+	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	if !probe.readUntil(12*time.Second, func(_ string, controls []map[string]any) bool {
+		for _, control := range controls {
+			if control["type"] == "session_meta" && control["mode"] == "raw" {
+				return connectedState(controls)
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("Alpine host was not detected as raw mode: %v", controlTypes(mustControls(probe)))
+	}
+	probe.sendInput("nohup sh -c 'sleep 2; echo ALPINE_NOHUP_OK' >/tmp/alpine-nohup.log 2>&1 & echo NOP_STARTED\r")
+	if !probe.readUntil(10*time.Second, func(output string, _ []map[string]any) bool {
+		return strings.Contains(output, "NOP_STARTED")
+	}) {
+		t.Fatalf("nohup command did not start: %q", mustOutput(probe))
+	}
+
+	time.Sleep(3500 * time.Millisecond)
+	client, err := env.ssh.Dial(context.Background(), mustLoadHost(t, env, env.users["userA"], hostID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	output, err := service.ExecSSH(context.Background(), client, "cat /tmp/alpine-nohup.log", 5*time.Second)
+	if err != nil || !strings.Contains(string(output), "ALPINE_NOHUP_OK") {
+		t.Fatalf("nohup fallback log missing: %q err=%v", output, err)
+	}
+	probe.sendText(map[string]any{"type": "close"})
+}
+
+func mustOutput(p *wsProbe) string {
+	output, _, _ := p.snapshot()
+	return output
+}
+
+func TestDockerScreenModeDetection(t *testing.T) {
+	if os.Getenv("AIRCONNECTOR_TEST_SCREEN_PORT") == "" {
+		t.Skip("set AIRCONNECTOR_TEST_SCREEN_PORT to run the screen-mode case")
+	}
+	requireSSHTestbed(t)
+	env := newAPITestEnv(t, nil)
+	token := env.mustLogin("userA", "UserAPass123!")
+	hostID := env.createSSHHostAt(t, token, "screen-host", testSSHHost(), screenTestPort(), true)
+
+	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	if !probe.readUntil(12*time.Second, func(_ string, controls []map[string]any) bool {
+		for _, control := range controls {
+			if control["type"] == "session_meta" && control["mode"] == "screen" {
+				return connectedState(controls)
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("screen host was not detected as screen mode: %v", controlTypes(mustControls(probe)))
+	}
+	probe.sendText(map[string]any{"type": "close"})
+}
+
+func TestDockerCrossUbuntuToAlpineTransfer(t *testing.T) {
+	if os.Getenv("AIRCONNECTOR_TEST_ALPINE_PORT") == "" {
+		t.Skip("set AIRCONNECTOR_TEST_ALPINE_PORT to run the Ubuntu→Alpine transfer case")
+	}
+	requireSSHTestbed(t)
+	env := newAPITestEnv(t, nil)
+	token := env.mustLogin("userA", "UserAPass123!")
+	srcHostID := env.createSSHHostAt(t, token, "docker-transfer-ubuntu", testSSHHost(), requireSSHTestbed(t), true)
+	dstHostID := env.createSSHHostAt(t, token, "docker-transfer-alpine", testSSHHost(), alpineTestPort(), false)
+	base := fmt.Sprintf("/home/acctest/docker-transfer-%d", time.Now().UnixNano())
+	srcDir := base + "/src"
+	dstDir := base + "/dst"
+
+	srcClient, release, err := env.pool.Get(context.Background(), env.users["userA"], mustLoadHost(t, env, env.users["userA"], srcHostID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := srcClient.MkdirAll(srcDir + "/nested"); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		srcDir + "/alpha.txt":       "alpha-docker",
+		srcDir + "/nested/beta.txt": "beta-docker",
+	} {
+		file, err := srcClient.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = file.Write([]byte(content))
+		_ = file.Close()
+	}
+
+	start := env.request(http.MethodPost, "/api/sftp/transfer", token, map[string]any{
+		"src_host_id": srcHostID, "src_path": srcDir,
+		"dst_host_id": dstHostID, "dst_dir": dstDir,
+	}, nil)
+	if start.status != http.StatusAccepted {
+		t.Fatalf("start Docker transfer: %d %s", start.status, start.body)
+	}
+	var started struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(start.body, &started); err != nil {
+		t.Fatal(err)
+	}
+	var final map[string]any
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		response := env.request(http.MethodGet, "/api/sftp/transfer/"+started.TaskID, token, nil, nil)
+		if response.status != http.StatusOK {
+			t.Fatalf("poll Docker transfer: %d %s", response.status, response.body)
+		}
+		if err := json.Unmarshal(response.body, &final); err != nil {
+			t.Fatal(err)
+		}
+		if final["status"] != "running" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if final["status"] != "done" {
+		t.Fatalf("Docker transfer did not finish: %v", final)
+	}
+
+	dstHost := mustLoadHost(t, env, env.users["userA"], dstHostID)
+	dstClient, releaseDst, err := env.pool.Get(context.Background(), env.users["userA"], dstHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseDst()
+	for path, want := range map[string]string{
+		dstDir + "/src/alpha.txt":       "alpha-docker",
+		dstDir + "/src/nested/beta.txt": "beta-docker",
+	} {
+		file, err := dstClient.Open(path)
+		if err != nil {
+			t.Fatalf("Alpine destination %s missing: %v", path, err)
+		}
+		data, _ := io.ReadAll(file)
+		_ = file.Close()
+		if string(data) != want {
+			t.Fatalf("Alpine destination %s = %q, want %q", path, data, want)
+		}
+	}
 }

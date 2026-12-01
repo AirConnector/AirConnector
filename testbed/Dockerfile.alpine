@@ -1,0 +1,23 @@
+FROM alpine:3.20
+
+RUN apk add --no-cache openssh tar gzip zip unzip procps shadow \
+    && adduser -D -s /bin/sh acctest \
+    && echo 'acctest:AcTest!2345' | chpasswd \
+    && mkdir -p /home/acctest/.ssh \
+    && chmod 700 /home/acctest/.ssh \
+    && chown -R acctest:acctest /home/acctest \
+    && mkdir -p /run/sshd \
+    && ssh-keygen -A \
+    && printf '%s\n' \
+       'Port 22' \
+       'ListenAddress 0.0.0.0' \
+       'PermitRootLogin no' \
+       'PasswordAuthentication yes' \
+       'KbdInteractiveAuthentication no' \
+       'UsePAM no' \
+       'AllowUsers acctest' \
+       'Subsystem sftp internal-sftp' \
+       > /etc/ssh/sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

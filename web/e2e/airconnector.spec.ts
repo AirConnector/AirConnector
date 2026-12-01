@@ -4,6 +4,8 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 const ADMIN_USER = process.env.E2E_ADMIN_USER || 'admin'
 const ADMIN_PASS = process.env.E2E_ADMIN_PASS || 'AdminPass123!'
 const REMOTE_HOME = '/home/acctest'
+const SSH_HOST = process.env.E2E_SSH_HOST || '127.0.0.1'
+const SSH_PORT = Number(process.env.E2E_SSH_PORT || 2222)
 
 let token = ''
 let hostId = 0
@@ -26,8 +28,8 @@ async function ensureHost(request: APIRequestContext): Promise<number> {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       name: 'e2e-ui',
-      host: '127.0.0.1',
-      port: 2222,
+      host: SSH_HOST,
+      port: SSH_PORT,
       username: 'acctest',
       auth_type: 'password',
       password: 'AcTest!2345',
@@ -288,7 +290,7 @@ test('appearance preferences persist across reload', async ({ page }) => {
 test('shared command OS filtering and placeholder dialog execution', async ({ page, request }) => {
   const suffix = String(Date.now()).slice(-7)
   const commandTitle = `E2E placeholder ${suffix}`
-  const sentinelTitle = `Ubuntu only sentinel ${suffix}`
+  const sentinelTitle = `Plan9 only sentinel ${suffix}`
   const shared = await request.post('/api/commands', {
     headers: { Authorization: `Bearer ${token}` },
     data: {
@@ -305,8 +307,8 @@ test('shared command OS filtering and placeholder dialog execution', async ({ pa
     data: {
       is_shared: true,
       title: sentinelTitle,
-      content: 'echo UBUNTU_ONLY_SENTINEL',
-      targets: [{ os_name: 'ubuntu', os_version: '22.04' }],
+      content: 'echo PLAN9_ONLY_SENTINEL',
+      targets: [{ os_name: 'plan9', os_version: '1' }],
     },
   })
   expect(ubuntuOnly.status()).toBe(201)

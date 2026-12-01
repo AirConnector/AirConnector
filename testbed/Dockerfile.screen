@@ -1,0 +1,26 @@
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server screen tar gzip zip unzip procps ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /bin/bash acctest \
+    && echo 'acctest:AcTest!2345' | chpasswd \
+    && mkdir -p /home/acctest/.ssh \
+    && chmod 700 /home/acctest/.ssh \
+    && chown -R acctest:acctest /home/acctest \
+    && mkdir -p /run/sshd \
+    && ssh-keygen -A \
+    && printf '%s\n' \
+       'Port 22' \
+       'ListenAddress 0.0.0.0' \
+       'PermitRootLogin no' \
+       'PasswordAuthentication yes' \
+       'KbdInteractiveAuthentication no' \
+       'UsePAM no' \
+       'AllowUsers acctest' \
+       'Subsystem sftp internal-sftp' \
+       > /etc/ssh/sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

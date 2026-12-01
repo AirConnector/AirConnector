@@ -6,31 +6,32 @@
 
 | 项目 | 实际环境 |
 | --- | --- |
-| 被测版本 | AirConnector 1.3.0 / commit `0d6a4fe` |
+| 被测版本 | AirConnector 1.3.0 / commit `2c05134` + Docker 复测改动 |
 | 主机 | Debian GNU/Linux 11, linux/amd64 |
 | Go | 1.22+，`CGO_ENABLED=1`，`-race` |
 | 前端 | Node.js 24.22.3，Vue 3 + Vite 7 |
 | 浏览器 | 系统 Chromium 120，Playwright 1.65 |
-| SSH 目标 | 本机 `sshd` 127.0.0.1:2222，用户 `acctest`；Debian 11 + OpenSSH + tmux + screen |
-| 数据库 | 每个测试独立临时 SQLite WAL 数据库 |
+| SSH 目标 | Docker `target-ubuntu` (Ubuntu 22.04 + tmux)、`target-alpine` (Alpine 3.20，无 tmux/screen)、`target-screen` (Ubuntu 22.04 + screen，无 tmux) |
+| 应用容器 | Docker `airconnector-test`，非 root uid 10001，独立 SQLite WAL 数据卷 |
+| 数据库 | 每个 Go 测试独立临时 SQLite WAL 数据库；容器化 E2E 使用 `/data/webssh.db` |
 
-> 当前执行环境没有 Docker（`docker`/`docker.sock` 不可用），因此未拉起三容器拓扑。SSH/SFTP/弱网用例改为连接真实本机 `sshd`；SFTP 跨服传输使用两个独立 host 记录指向同一 sshd，仍完整走 SFTP 双连接数据面。`target-alpine` 的无 tmux 分支以 `persist_session=0` 的 `raw` 模式等价覆盖，未做“目标机物理不安装 tmux”的独立容器验证。
+> Docker testbed 定义见 [testbed/docker-compose.yml](../testbed/docker-compose.yml)。SSH 目标端口为 2222/2223/2224；应用容器暴露 18080。所有 SSH 目标使用仅测试账号 `acctest` / `AcTest!2345`。
 
 ## 2. 自动化执行结果
 
 | 层级 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端单元 + API + SSH/SFTP 集成 | `AIRCONNECTOR_TEST_SSH=1 CGO_ENABLED=1 go test -race -count=1 ./...` | **92/92 通过，0 失败，0 跳过** |
+| 后端单元 + API + SSH/SFTP 集成（Docker 目标） | `AIRCONNECTOR_TEST_SSH=1 ... go test -race -count=1 ./...` | **95/95 通过，0 失败，0 跳过** |
 | 后端默认回归（无 SSH testbed） | `CGO_ENABLED=1 go test -race -count=1 ./...` | 全部包通过；SSH testbed 用例按设计跳过 |
 | 前端单元 | `cd web && npm test` | **11/11 通过** |
 | 类型检查 | `cd web && npm run typecheck` | 通过，0 错误 |
-| Playwright E2E | `cd web && npx playwright test --config=playwright.config.ts` | **5/5 通过** |
+| Playwright E2E（容器化应用 + Docker 目标） | `E2E_BASE_URL=http://127.0.0.1:18080 E2E_SSH_HOST=target-ubuntu E2E_SSH_PORT=22 npx playwright test` | **5/5 通过** |
 
 ### 覆盖率
 
 `CGO_ENABLED=1 go test -race -coverpkg=./... -coverprofile=... ./...`：
 
-- 全仓库语句覆盖率：**62.7%**
+- 全仓库语句覆盖率：**62.9%**
 - `internal/auth`：90.7%
 - `internal/config`：90.7%
 - `internal/maintenance`：80.6%
@@ -75,7 +76,15 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 - Markdown 预览注入 `<img onerror>`/`<script>` 后，`window.__xss` 保持 `undefined`；DOMPurify 清洗生效。
 - 上传 `relative_path` 中的 `..` 被拒绝；`/raw` 与下载均带 `X-Content-Type-Options: nosniff`。
 
-### 3.4 弱网双链路
+### 3.4 Docker 复测专项
+
+- `target-ubuntu`：OS 探测为 `ubuntu / 22.04`，tmux 透明托管、增量续传、缓冲区重置、链路 B 重连均通过。
+- `target-alpine`：物理未安装 tmux/screen，`session_meta.mode=raw`；`nohup` 后台任务写入 `/tmp/alpine-nohup.log` 成功，证明无 tmux 时可用 `nohup` 兜底。
+- `target-screen`：仅安装 screen、不安装 tmux，`session_meta.mode=screen` 判定通过。
+- `target-ubuntu → target-alpine` 跨服 SFTP 直传：包含子目录，目标端内容逐字节一致。
+- `airconnector-test` 容器：健康检查通过，`--version` 输出版本/Commit/构建时间；管理员备份 `PRAGMA integrity_check=ok`，容器内无残留备份临时目录；进程以 uid 10001 非 root 运行。
+
+### 3.5 弱网双链路
 
 - **链路 A 闪断增量续传**：断开后携 `session_id + last_offset` 重连，仅补发未见字节；测试中 `CUT_MARK` 未重复、`AFTER_MARK` 正常到达，无 `buffer_reset`。
 - **缓冲区溢出**：16 KB 缓冲下断连期间输出 4000 行，重连先收到 `buffer_reset`，再收到完整快照并恢复交互。
@@ -84,7 +93,7 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 - **detach / close**：`detach` 后远端 `ac_*` 保留且 API 可列出；`close` 后 tmux 会话被销毁。
 - **无残留**：测试结束 `ps` 无 `tail -n ... -F` 进程；Go 测试清理钩子执行 `tmux -L airconn kill-server` 后无 `ac_*` 孤儿会话。SQLite `PRAGMA integrity_check` 为 `ok`，未出现 `SQLITE_BUSY`。
 
-### 3.5 其他
+### 3.6 其他
 
 - `rotate-key`：错误 `--old` 非零退出、事务回滚且 `integrity_check=ok`；正确轮换后新密钥可解密并成功 SSH。
 - `GET /api/admin/backup`：下载文件 `PRAGMA integrity_check=ok`，服务端临时目录无残留。
@@ -103,7 +112,6 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 
 ## 5. 已知限制
 
-1. 环境无 Docker，未执行真实的 `target-ubuntu` / `target-alpine` / `target-screen` 三容器拓扑；`screen` 分支只有命令生成与模式探测单元覆盖，未做真实 screen 会话 E2E。
-2. 跨服传输使用同一 sshd 上的两个 host 记录，验证了 SFTP 双连接、目录递归、sha256 一致性，但未验证跨操作系统/跨网络链路。
-3. 浏览器弱网通过 Playwright `setOffline` 模拟，未使用 `tc netem` 做丢包/延迟/抖动注入。
-4. 压力/容量测试（大量并发会话、超大文件、长时间运行）不在本次范围内；本次以功能正确性、安全边界和故障恢复为主。
+1. `target-screen` 已验证 screen 模式探测与托管启动，但未做完整的人工 screen 交互回归；tmux 分支有完整 E2E。
+2. 浏览器弱网通过 Playwright `setOffline` 模拟，未使用 `tc netem` 做丢包/延迟/抖动注入。
+3. 压力/容量测试（大量并发会话、超大文件、长时间运行）不在本次范围内；本次以功能正确性、安全边界和故障恢复为主。

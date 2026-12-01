@@ -1,0 +1,57 @@
+services:
+  target-ubuntu:
+    build:
+      context: .
+      dockerfile: Dockerfile.ubuntu
+    hostname: target-ubuntu
+    ports:
+      - "2222:22"
+
+  target-alpine:
+    build:
+      context: .
+      dockerfile: Dockerfile.alpine
+    hostname: target-alpine
+    ports:
+      - "2223:22"
+
+  target-screen:
+    build:
+      context: .
+      dockerfile: Dockerfile.screen
+    hostname: target-screen
+    ports:
+      - "2224:22"
+
+  airconnector-test:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: "1.3.0-test"
+        COMMIT: "testbed"
+        BUILD_TIME: "2026-12-01T00:00:00Z"
+        HTTP_PROXY: "http://192.168.1.190:10808"
+        HTTPS_PROXY: "http://192.168.1.190:10808"
+        NO_PROXY: "localhost,127.0.0.1,::1"
+    environment:
+      APP_MASTER_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      APP_INIT_ADMIN_USER: "admin"
+      APP_INIT_ADMIN_PASS: "AdminPass123!"
+      APP_LISTEN_ADDR: ":8080"
+      APP_DB_PATH: "/data/webssh.db"
+      APP_PTY_BUFFER_KB: "16"
+      APP_PTY_GRACE_SECONDS: "5"
+      APP_SSH_RECONNECT_TIMEOUT_SECONDS: "20"
+      TZ: "Asia/Shanghai"
+    ports:
+      - "18080:8080"
+    volumes:
+      - airconnector-test-data:/data
+    depends_on:
+      - target-ubuntu
+      - target-alpine
+      - target-screen
+
+volumes:
+  airconnector-test-data:

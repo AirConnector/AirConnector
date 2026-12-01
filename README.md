@@ -337,7 +337,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o airconnector .
 ```bash
 make deps     # 安装前端依赖
 make build    # 构建前端 + Go 单二进制，并注入版本/commit/编译时间
-make test     # Go 测试 + 前端类型检查
+make test     # Go race 测试 + 前端单测 + 类型检查
 ```
 
 ### 运行
@@ -651,10 +651,29 @@ ghcr.io/airconnector/airconnector
 ## 验收与测试
 
 ```bash
-go test ./...
-go vet ./...
-cd web && npm run typecheck && npm run build
+make test-unit   # CGO_ENABLED=1 go test -race ./... + Vitest
+make vet
+make test-e2e    # Playwright（需先启动应用）
 ```
+
+需要真实 SSH/SFTP、tmux/screen 与无 tmux 裸机的场景，使用 Docker testbed：
+
+```bash
+docker compose -f testbed/docker-compose.yml up -d --build
+AIRCONNECTOR_TEST_SSH=1 \
+AIRCONNECTOR_TEST_SSH_PORT=2222 \
+AIRCONNECTOR_TEST_ALPINE_PORT=2223 \
+AIRCONNECTOR_TEST_SCREEN_PORT=2224 \
+AIRCONNECTOR_TEST_EXPECT_OS=ubuntu \
+AIRCONNECTOR_TEST_EXPECT_OS_VERSION=22.04 \
+CGO_ENABLED=1 go test -race -count=1 ./...
+
+E2E_BASE_URL=http://127.0.0.1:18080 \
+E2E_SSH_HOST=target-ubuntu E2E_SSH_PORT=22 \
+make test-e2e
+```
+
+完整拓扑与清理命令见 [testbed/README.md](testbed/README.md)，测试结论见 [docs/TEST-REPORT.md](docs/TEST-REPORT.md)。
 
 已覆盖：
 
