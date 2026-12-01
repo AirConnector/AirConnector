@@ -236,10 +236,11 @@ function onRowDoubleClick(entry: SFTPEntry) {
 function onNameClick(entry: SFTPEntry) {
   if (entry.is_dir) navigate(entry.path)
   else if (entry.is_symlink) {
-    void load(entry.path).then(() => {
-      if (!errorMessage.value) return
-    })
-  }
+    // A symlink may point at a directory or a file; resolve it by listing,
+    // and fall back to the file actions when the target is not a directory.
+    void load(entry.path)
+  } else if (isPreviewable(entry)) openPreview(entry)
+  else openEditor(entry)
 }
 
 function fileIcon(entry: SFTPEntry) {
@@ -611,7 +612,9 @@ function openSearchResult(result: RemoteSearchResult) {
 function isPreviewable(entry: SFTPEntry) {
   if (entry.is_dir) return false
   const extension = entry.name.toLowerCase().split('.').pop() || ''
-  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'md', 'markdown'].includes(extension)
+  // svg is excluded: the server only serves it as octet-stream, so the raw
+  // preview would fail; treat it as a download instead.
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'md', 'markdown'].includes(extension)
 }
 
 function openPreview(entry: SFTPEntry) {

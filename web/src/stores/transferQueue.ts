@@ -1,6 +1,6 @@
 import { computed, markRaw, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { api, apiError, isCanceled, sftpDownloadURL } from '@/api/client'
+import { api, apiError, fetchAccessTicket, isCanceled, sftpDownloadURL } from '@/api/client'
 import { sftpApi } from '@/api/sftp'
 import type { Host, SFTPEntry, TransferTask } from '@/types'
 
@@ -15,6 +15,18 @@ const ACTIVE = new Set(['uploading', 'downloading', 'transferring'])
 function uid() {
   if (crypto.randomUUID) return crypto.randomUUID()
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+// Strips path separators and control characters from a server-provided
+// filename before it reaches <a download> or the task list.
+function sanitizeDownloadFilename(raw?: string): string {
+  if (!raw) return ''
+  return raw
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/^[.]+$/, '')
+    .trim()
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -245,7 +257,7 @@ export const useTransferStore = defineStore('transfers', () => {
       const blob = response.data as Blob
       const disposition = String(response.headers['content-disposition'] || '')
       const match = /filename="([^"]+)"/.exec(disposition)
-      const filename = match?.[1] || task.name
+      const filename = sanitizeDownloadFilename(match?.[1]) || task.name
       task.name = filename
       task.total = blob.size || task.loaded
       task.loaded = task.total
@@ -332,13 +344,19 @@ export const useTransferStore = defineStore('transfers', () => {
     }
   }
 
-  function nativeDownload(hostId: number, path: string) {
-    const link = document.createElement('a')
-    link.href = sftpDownloadURL(hostId, path)
-    link.style.display = 'none'
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
+  async function nativeDownload(hostId: number, path: string) {
+    try {
+      const ticket = await fetchAccessTicket()
+      const link = document.createElement('a')
+      link.href = sftpDownloadURL(hostId, path, ticket)
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn('native download ticket failed', error)
+    }
   }
 
   return {

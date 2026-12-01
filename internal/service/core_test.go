@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"airconnector/internal/model"
 )
 
 type captureSink struct {
@@ -264,5 +266,90 @@ func TestShellQuotePreventsCommandInjection(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("command injection created files: %v", entries)
+	}
+}
+
+func TestAttachClosesReplacedSink(t *testing.T) {
+	buffer := NewOffsetRingBuffer(64)
+	buffer.Write([]byte("hello"))
+
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &ManagedSession{
+		ID: "s-replace", UserID: 1, HostID: 2, Mode: SessionModeRaw,
+		buffer: buffer, ctx: sessionCtx, cancel: cancel,
+		wsState: WSStateDetached, sshState: SSHStateConnected,
+		hub: &SessionHub{grace: time.Minute},
+	}
+
+	first := &captureSink{}
+	if err := session.Attach(first, 0, 100, 30); err != nil {
+		t.Fatal(err)
+	}
+	second := &captureSink{}
+	if err := session.Attach(second, 0, 100, 30); err != nil {
+		t.Fatal(err)
+	}
+	if !first.closed {
+		t.Fatal("superseded sink was not closed on attach replacement")
+	}
+	if first.status != 1000 {
+		t.Fatalf("unexpected close status: %d", first.status)
+	}
+	if second.closed {
+		t.Fatal("the active sink must not be closed")
+	}
+}
+
+func TestSessionHubCreatePerUserLimit(t *testing.T) {
+	hub := &SessionHub{grace: time.Minute, bufferBytes: 256, sessions: make(map[string]*ManagedSession)}
+	seed := func(i int) {
+		session := &ManagedSession{
+			ID: fmt.Sprintf("seed-%d", i), UserID: 7, HostID: 100 + int64(i),
+			buffer: NewOffsetRingBuffer(64),
+		}
+		hub.sessions[session.ID] = session
+	}
+	for i := 0; i < maxSessionsPerUser; i++ {
+		seed(i)
+	}
+	// The limit is consulted through Create; sessionsPerUser is what gates it.
+	if got := hub.sessionsPerUser(7); got != maxSessionsPerUser {
+		t.Fatalf("counted %d sessions, want %d", got, maxSessionsPerUser)
+	}
+	_, err := hub.Create(context.Background(), 7, model.Host{ID: 1, UserID: 7}, nil, 80, 24, "")
+	if err == nil || !strings.Contains(err.Error(), "最多同时保持") {
+		t.Fatalf("expected per-user session limit error, got %v", err)
+	}
+	// Another user is unaffected.
+	if got := hub.sessionsPerUser(8); got != 0 {
+		t.Fatalf("other user counted %d sessions", got)
+	}
+}
+
+func TestSamePhysicalHostGuard(t *testing.T) {
+	a := model.Host{ID: 1, Host: "srv1.example", Port: 22, Username: "root"}
+	b := model.Host{ID: 2, Host: "srv1.example", Port: 22, Username: "root"}
+	if !samePhysicalHost(a, b) {
+		t.Fatal("identical endpoints must be recognized as the same physical host")
+	}
+	for _, other := range []model.Host{
+		{ID: 6, Host: "SRV1.example", Port: 22, Username: "root"},
+	} {
+		if !samePhysicalHost(a, other) {
+			t.Fatalf("%+v should compare equal (case-insensitive host)", other)
+		}
+	}
+	for _, other := range []model.Host{
+		{ID: 3, Host: "srv1.example", Port: 2222, Username: "root"},
+		{ID: 4, Host: "srv1.example", Port: 22, Username: "deploy"},
+		{ID: 5, Host: "srv2.example", Port: 22, Username: "root"},
+	} {
+		if samePhysicalHost(a, other) {
+			t.Fatalf("%+v must not compare equal", other)
+		}
+	}
+	if samePhysicalHost(a, model.Host{ID: 7, Host: "srv2.example", Port: 2222, Username: "deploy"}) {
+		t.Fatal("different endpoints must not compare equal")
 	}
 }

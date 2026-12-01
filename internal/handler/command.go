@@ -221,7 +221,8 @@ func (h *CommandHandler) Update(c *gin.Context) {
 
 	result, err := tx.Exec(`
 		UPDATE commands SET title = ?, content = ?, description = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`, req.Title, req.Content, req.Description, id)
+		WHERE id = ? AND (user_id = ? OR is_shared = 1)`,
+		req.Title, req.Content, req.Description, id, user.ID)
 	if err != nil {
 		writeInternalError(c, err)
 		return
@@ -270,7 +271,9 @@ func (h *CommandHandler) Delete(c *gin.Context) {
 		writeError(c, http.StatusForbidden, "无权删除该指令")
 		return
 	}
-	if _, err := h.DB.Exec("DELETE FROM commands WHERE id = ?", id); err != nil {
+	if _, err := h.DB.Exec(
+		"DELETE FROM commands WHERE id = ? AND (user_id = ? OR is_shared = 1)", id, user.ID,
+	); err != nil {
 		writeInternalError(c, err)
 		return
 	}

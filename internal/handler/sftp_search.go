@@ -191,13 +191,15 @@ func (h *SFTPHandler) Raw(c *gin.Context) {
 	}
 }
 
+// previewContentType only returns inline-safe content types. Unknown or
+// active-content extensions (html, svg) intentionally fall back to a
+// downloadable octet-stream so remote-host-controlled files can never be
+// rendered as active content on this origin.
 func previewContentType(name string) string {
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
 	case ".md", ".markdown":
 		return "text/markdown; charset=utf-8"
-	case ".svg":
-		return "image/svg+xml"
 	case ".png":
 		return "image/png"
 	case ".jpg", ".jpeg":
@@ -208,9 +210,6 @@ func previewContentType(name string) string {
 		return "image/webp"
 	case ".txt", ".log", ".conf", ".ini", ".yaml", ".yml", ".json", ".xml":
 		return "text/plain; charset=utf-8"
-	}
-	if tried := mime.TypeByExtension(ext); tried != "" {
-		return tried
 	}
 	return "application/octet-stream"
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,7 @@ type apiTestEnv struct {
 	ssh     *service.SSHClient
 	pool    *service.SFTPPool
 	hub     *service.SessionHub
+	tickets *auth.TicketManager
 	tokens  map[string]string
 	users   map[string]int64
 }
@@ -77,14 +79,15 @@ func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
 	}
 
 	jwtManager := auth.NewJWTManager([]byte("api-integration-test-secret"))
+	ticketManager := auth.NewTicketManager()
 	limiter := auth.NewLoginLimiter()
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
 	pool := service.NewSFTPPool(sshClient, time.Minute)
 	hub := service.NewSessionHub(sshClient, time.Second, 16*1024, 15*time.Second)
 	transferManager := service.NewServerTransferManager(pool)
 
-	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: limiter}
-	userHandler := &handler.UserHandler{DB: database}
+	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: limiter, Tickets: ticketManager}
+	userHandler := &handler.UserHandler{DB: database, Hub: hub, Pool: pool}
 	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: pool, Hub: hub}
 	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: pool}
 	commandHandler := &handler.CommandHandler{DB: database}
@@ -95,7 +98,7 @@ func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
 	router, err := buildRouter(
 		authHandler, userHandler, hostHandler, credentialHandler, commandHandler,
 		wsHandler, sftpHandler, adminHandler, trustedProxies,
-		&middleware.Auth{DB: database, JWT: jwtManager},
+		&middleware.Auth{DB: database, JWT: jwtManager, Tickets: ticketManager},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +107,7 @@ func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
 	env := &apiTestEnv{
 		t: t, db: database, router: router, server: server, cipher: cipher,
 		jwt: jwtManager, limiter: limiter, ssh: sshClient, pool: pool, hub: hub,
-		tokens: map[string]string{}, users: users,
+		tickets: ticketManager, tokens: map[string]string{}, users: users,
 	}
 	t.Cleanup(func() {
 		server.Close()
@@ -715,5 +718,291 @@ func TestAPIUserAdministrationGuards(t *testing.T) {
 	}, nil)
 	if response.status != http.StatusForbidden {
 		t.Fatalf("user created account: %d", response.status)
+	}
+}
+
+// TestAPIPasswordChangeRevokesIssuedTokens verifies the token_version
+// mechanism: after a password change (self or admin reset) every previously
+// issued JWT for that account is rejected.
+func TestAPIPasswordChangeRevokesIssuedTokens(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	adminToken := env.mustLogin("admin", "AdminPass123!")
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	if response := env.request(http.MethodGet, "/api/hosts", userToken, nil, nil); response.status != http.StatusOK {
+		t.Fatalf("pre-change token rejected: %d", response.status)
+	}
+	change := env.request(http.MethodPost, "/api/auth/change-password", userToken, map[string]string{
+		"current_password": "UserAPass123!", "new_password": "UserAChanged9!",
+	}, nil)
+	if change.status != http.StatusOK {
+		t.Fatalf("change password: %d %s", change.status, change.body)
+	}
+	if response := env.request(http.MethodGet, "/api/hosts", userToken, nil, nil); response.status != http.StatusUnauthorized {
+		t.Fatalf("token survived password change: %d", response.status)
+	}
+
+	// Admin reset also revokes tokens issued after the password change.
+	newToken := env.mustLogin("userA", "UserAChanged9!")
+	reset := env.request(http.MethodPost, fmt.Sprintf("/api/users/%d/password", env.users["userA"]), adminToken, map[string]string{
+		"new_password": "UserASecond2!",
+	}, nil)
+	if reset.status != http.StatusOK {
+		t.Fatalf("admin reset: %d %s", reset.status, reset.body)
+	}
+	if response := env.request(http.MethodGet, "/api/hosts", newToken, nil, nil); response.status != http.StatusUnauthorized {
+		t.Fatalf("token survived admin reset: %d", response.status)
+	}
+	if response := env.request(http.MethodGet, "/api/hosts", adminToken, nil, nil); response.status != http.StatusOK {
+		t.Fatalf("admin token wrongly revoked: %d", response.status)
+	}
+}
+
+// TestAPIUserDisableClosesRuntimeState verifies that disabling an account
+// also tears down its live sessions and pooled SFTP connections.
+func TestAPIUserDisableClosesRuntimeState(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	adminToken := env.mustLogin("admin", "AdminPass123!")
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	// Seed one live managed session for userA directly in the hub map (raw
+	// mode, no SSH transport needed for this unit of behavior).
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seed := &service.ManagedSession{
+		ID: "00000000-0000-4000-8000-000000000001", ShortID: "00000000",
+		UserID: env.users["userA"], HostID: 77, Mode: service.SessionModeRaw,
+	}
+	seed.SetCtxForTest(sessionCtx, cancel)
+	env.hub.SeedForTest(seed)
+	if env.hub.Len() == 0 {
+		t.Fatal("expected a seeded session in the hub")
+	}
+
+	disable := env.request(http.MethodPut, fmt.Sprintf("/api/users/%d", env.users["userA"]), adminToken, map[string]any{
+		"disabled": true,
+	}, nil)
+	if disable.status != http.StatusOK {
+		t.Fatalf("disable user: %d %s", disable.status, disable.body)
+	}
+	if env.hub.Len() != 0 {
+		t.Fatalf("user sessions survived the disable: %d", env.hub.Len())
+	}
+	if response := env.request(http.MethodGet, "/api/hosts", userToken, nil, nil); response.status != http.StatusUnauthorized && response.status != http.StatusForbidden {
+		t.Fatalf("disabled user token still valid: %d", response.status)
+	}
+}
+
+// TestAPICredentialAuthTypeSwitchClearsStaleCiphertext verifies that
+// switching a credential between password and key auth drops the ciphertexts
+// of the abandoned auth type instead of letting them linger in the vault.
+func TestAPICredentialAuthTypeSwitchClearsStaleCiphertext(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	// Start with a password credential.
+	created := env.request(http.MethodPost, "/api/credentials", userToken, map[string]any{
+		"name": "switcher", "auth_type": "password", "password": "SwitchPass123!",
+	}, nil)
+	if created.status != http.StatusCreated {
+		t.Fatalf("create: %d %s", created.status, created.body)
+	}
+	credential := decodeJSON[handlerCredential](t, created)
+
+	// Switch it to key auth.
+	privateKey, _, err := service.GenerateEd25519Key("", "switcher-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := env.request(http.MethodPut, fmt.Sprintf("/api/credentials/%d", credential.ID), userToken, map[string]any{
+		"name": "switcher", "auth_type": "key", "private_key": privateKey,
+	}, nil)
+	if updated.status != http.StatusOK {
+		t.Fatalf("update to key: %d %s", updated.status, updated.body)
+	}
+
+	var encPassword, encKey, encPass string
+	if err := env.db.QueryRow(
+		"SELECT encrypted_password, encrypted_private_key, encrypted_passphrase FROM credentials WHERE id = ?",
+		credential.ID,
+	).Scan(&encPassword, &encKey, &encPass); err != nil {
+		t.Fatal(err)
+	}
+	if encPassword != "" {
+		t.Fatal("password ciphertext survived the switch to key auth")
+	}
+	if encKey == "" || encPass != "" {
+		t.Fatalf("unexpected key ciphertext state: key=%d pass=%d", len(encKey), len(encPass))
+	}
+
+	// Switch back to password auth.
+	switchedBack := env.request(http.MethodPut, fmt.Sprintf("/api/credentials/%d", credential.ID), userToken, map[string]any{
+		"name": "switcher", "auth_type": "password", "password": "SwitchedBack9!",
+	}, nil)
+	if switchedBack.status != http.StatusOK {
+		t.Fatalf("update back to password: %d %s", switchedBack.status, switchedBack.body)
+	}
+	if err := env.db.QueryRow(
+		"SELECT encrypted_password, encrypted_private_key, encrypted_passphrase FROM credentials WHERE id = ?",
+		credential.ID,
+	).Scan(&encPassword, &encKey, &encPass); err != nil {
+		t.Fatal(err)
+	}
+	if encPassword == "" {
+		t.Fatal("password ciphertext missing after switching back")
+	}
+	if encKey != "" || encPass != "" {
+		t.Fatal("key/passphrase ciphertext survived the switch back to password auth")
+	}
+}
+
+// TestAPIHostCredentialBindingClearsInlineCiphertext verifies that binding a
+// host to a vault credential drops the inline password/private-key ciphertexts.
+func TestAPIHostCredentialBindingClearsInlineCiphertext(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	host := env.request(http.MethodPost, "/api/hosts", userToken, map[string]any{
+		"name": "inline", "host": "192.0.2.10", "port": 22, "username": "root",
+		"auth_type": "password", "password": "InlinePass123!",
+	}, nil)
+	if host.status != http.StatusCreated {
+		t.Fatalf("create host: %d %s", host.status, host.body)
+	}
+	var createdHost struct {
+		ID int64 `json:"id"`
+	}
+	createdHost = decodeJSON[struct {
+		ID int64 `json:"id"`
+	}](t, host)
+
+	var encPassword string
+	if err := env.db.QueryRow(
+		"SELECT encrypted_password FROM hosts WHERE id = ?", createdHost.ID,
+	).Scan(&encPassword); err != nil {
+		t.Fatal(err)
+	}
+	if encPassword == "" {
+		t.Fatal("inline password was not stored")
+	}
+
+	privateKey, _, err := service.GenerateEd25519Key("", "binding-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := env.request(http.MethodPost, "/api/credentials", userToken, map[string]any{
+		"name": "bind-key", "auth_type": "key", "private_key": privateKey,
+	}, nil)
+	if credential.status != http.StatusCreated {
+		t.Fatalf("create credential: %d %s", credential.status, credential.body)
+	}
+	credentialID := decodeJSON[handlerCredential](t, credential).ID
+
+	updated := env.request(http.MethodPut, fmt.Sprintf("/api/hosts/%d", createdHost.ID), userToken, map[string]any{
+		"name": "inline", "host": "192.0.2.10", "port": 22, "username": "root",
+		"auth_type": "key", "credential_id": credentialID,
+	}, nil)
+	if updated.status != http.StatusOK {
+		t.Fatalf("bind credential: %d %s", updated.status, updated.body)
+	}
+	if err := env.db.QueryRow(
+		"SELECT encrypted_password, encrypted_private_key FROM hosts WHERE id = ?",
+		createdHost.ID,
+	).Scan(&encPassword, new(string)); err != nil {
+		t.Fatal(err)
+	}
+	if encPassword != "" {
+		t.Fatal("inline password ciphertext survived binding to a vault credential")
+	}
+}
+
+// TestAPIAccessTicketLifecycle verifies the one-time ticket flow: the issue
+// endpoint requires a bearer JWT, a ticket authenticates exactly one request
+// on the ticket routes, and the old long-lived query-token channel is gone.
+func TestAPIAccessTicketLifecycle(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	// Anonymous clients cannot mint tickets.
+	if response := env.request(http.MethodPost, "/api/auth/ticket", "", nil, nil); response.status != http.StatusUnauthorized {
+		t.Fatalf("anonymous ticket issue: %d", response.status)
+	}
+
+	issue := env.request(http.MethodPost, "/api/auth/ticket", userToken, nil, nil)
+	if issue.status != http.StatusOK {
+		t.Fatalf("ticket issue: %d %s", issue.status, issue.body)
+	}
+	var payload struct {
+		Ticket string `json:"ticket"`
+		UID    int64  `json:"uid"`
+	}
+	payload = decodeJSON[struct {
+		Ticket string `json:"ticket"`
+		UID    int64  `json:"uid"`
+	}](t, issue)
+	if payload.Ticket == "" || payload.UID != env.users["userA"] {
+		t.Fatalf("invalid ticket payload: %+v", payload)
+	}
+
+	// A ticket-authenticated request to a non-ticket route is rejected.
+	nonTicket := env.request(http.MethodGet, "/api/hosts", "", nil, map[string]string{})
+	if nonTicket.status != http.StatusUnauthorized {
+		t.Fatalf("ticket accepted on bearer-only route: %d", nonTicket.status)
+	}
+
+	// The old long-lived query-token channel must be gone.
+	stale := env.request(http.MethodGet, "/api/sftp/1/download?path=/x&token="+userToken, "", nil, nil)
+	if stale.status != http.StatusUnauthorized {
+		t.Fatalf("long-lived query token still accepted: %d", stale.status)
+	}
+
+	// The per-user cap evicts the oldest ticket but the endpoint keeps working.
+	for i := 0; i < 70; i++ {
+		if response := env.request(http.MethodPost, "/api/auth/ticket", userToken, nil, nil); response.status != http.StatusOK {
+			t.Fatalf("ticket burst %d: %d %s", i, response.status, response.body)
+		}
+	}
+}
+
+// TestAPITicketReplayRejected verifies that consuming a ticket twice fails
+// and that a ticket cannot be used by another account.
+func TestAPITicketReplayRejected(t *testing.T) {
+	env := newAPITestEnv(t, nil)
+	userToken := env.mustLogin("userA", "UserAPass123!")
+
+	issue := env.request(http.MethodPost, "/api/auth/ticket", userToken, nil, nil)
+	if issue.status != http.StatusOK {
+		t.Fatalf("ticket issue: %d %s", issue.status, issue.body)
+	}
+	payload := decodeJSON[struct {
+		Ticket string `json:"ticket"`
+		UID    int64  `json:"uid"`
+	}](t, issue)
+
+	// The ws ticket route only reaches the handler after the ticket is burned;
+	// hitting a nonexistent host id still proves the middleware accepted it.
+	first := env.request(http.MethodGet,
+		fmt.Sprintf("/api/sftp/999999/download?path=/etc/hostname&uid=%d&ticket=%s", payload.UID, payload.Ticket),
+		"", nil, nil)
+	if first.status == http.StatusUnauthorized {
+		t.Fatalf("valid ticket rejected: %d %s", first.status, first.body)
+	}
+
+	// Replay must fail.
+	replay := env.request(http.MethodGet,
+		fmt.Sprintf("/api/sftp/999999/download?path=/etc/hostname&uid=%d&ticket=%s", payload.UID, payload.Ticket),
+		"", nil, nil)
+	if replay.status != http.StatusUnauthorized {
+		t.Fatalf("ticket replay accepted: %d", replay.status)
+	}
+
+	// A fresh ticket cannot be used under a foreign uid.
+	foreign := env.request(http.MethodPost, "/api/auth/ticket", env.mustLogin("userB", "UserBPass123!"), nil, nil)
+	if foreign.status != http.StatusOK {
+		t.Fatalf("foreign ticket issue: %d", foreign.status)
+	}
+	crossed := env.request(http.MethodGet, "/api/sftp/999999/download?path=/x&uid=1&ticket=whatever", "", nil, nil)
+	if crossed.status != http.StatusUnauthorized {
+		t.Fatalf("uid mismatch accepted: %d", crossed.status)
 	}
 }

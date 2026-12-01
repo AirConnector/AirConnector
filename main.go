@@ -136,6 +136,7 @@ func runServer() {
 		log.Fatalf("AirConnector crypto error: %v", err)
 	}
 	jwtManager := auth.NewJWTManager(cfg.JWTSecret)
+	ticketManager := auth.NewTicketManager()
 	loginLimiter := auth.NewLoginLimiter()
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
 	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
@@ -150,8 +151,8 @@ func runServer() {
 
 	transferManager := service.NewServerTransferManager(sftpPool)
 
-	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter}
-	userHandler := &handler.UserHandler{DB: database}
+	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter, Tickets: ticketManager}
+	userHandler := &handler.UserHandler{DB: database, Hub: sessionHub, Pool: sftpPool}
 	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool, Hub: sessionHub}
 	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
 	commandHandler := &handler.CommandHandler{DB: database}
@@ -165,7 +166,7 @@ func runServer() {
 	router, err := buildRouter(
 		authHandler, userHandler, hostHandler, credentialHandler, commandHandler,
 		wsHandler, sftpHandler, adminHandler, cfg.TrustedProxies,
-		&middleware.Auth{DB: database, JWT: jwtManager},
+		&middleware.Auth{DB: database, JWT: jwtManager, Tickets: ticketManager},
 	)
 	if err != nil {
 		log.Fatalf("AirConnector route error: %v", err)
@@ -246,6 +247,9 @@ func buildRouter(
 	{
 		private.GET("/auth/me", authHandler.Me)
 		private.POST("/auth/change-password", authHandler.ChangePassword)
+		// Single-use ticket for WebSocket/download URLs (browser APIs that
+		// cannot set an Authorization header).
+		private.POST("/auth/ticket", authHandler.IssueTicket)
 
 		private.GET("/hosts", hostHandler.List)
 		private.GET("/hosts/groups", hostHandler.Groups)

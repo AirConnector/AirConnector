@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,21 @@ func (s *wsSessionSink) WriteOutput(data []byte, endOffset uint64) error {
 func (s *wsSessionSink) WriteControl(value any) error    { return s.writeText(value) }
 func (s *wsSessionSink) Close(status int, reason string) { s.close(status, reason) }
 
+// requireSameOrigin rejects cross-site WebSocket handshakes (CSWSH). The
+// browser WS API cannot set headers, so auth uses a URL token and origin
+// checking is the only cross-site barrier.
+func requireSameOrigin(c *gin.Context) bool {
+	origin := c.Request.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, c.Request.Host)
+}
+
 func (h *WSSSHHandler) Connect(c *gin.Context) {
 	hostID, err := strconv.ParseInt(c.Param("hostId"), 10, 64)
 	if err != nil || hostID <= 0 {
@@ -70,15 +86,20 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 	lastOffset := parseOffset(c.Query("last_offset"))
 	attachTmux := strings.TrimSpace(c.Query("attach_tmux"))
 
+	if !requireSameOrigin(c) {
+		writeError(c, http.StatusForbidden, "非法的 Origin")
+		return
+	}
+
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // origin is validated explicitly above
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(8 << 20)
+	conn.SetReadLimit(64 * 1024)
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()

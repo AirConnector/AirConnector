@@ -130,6 +130,14 @@ func (h *CredentialHandler) Update(c *gin.Context) {
 			return
 		}
 	}
+	// Drop ciphertexts that no longer belong to the final auth type so stale
+	// secrets do not linger in the vault after a password<->key switch.
+	if req.AuthType == "key" {
+		encPassword = ""
+	} else {
+		encKey = ""
+		encPassphrase = ""
+	}
 	if req.AuthType == "password" && encPassword == "" {
 		writeError(c, http.StatusBadRequest, "密码凭据需要填写密码")
 		return
@@ -147,6 +155,26 @@ func (h *CredentialHandler) Update(c *gin.Context) {
 	); err != nil {
 		writeInternalError(c, err)
 		return
+	}
+	// Hosts bound to this credential keep pooled SFTP connections that were
+	// authenticated with the previous secret; drop them so the next operation
+	// uses the updated credential.
+	if h.Pool != nil {
+		rows, queryErr := h.DB.Query(
+			"SELECT id FROM hosts WHERE credential_id = ? AND user_id = ?", id, user.ID)
+		if queryErr == nil {
+			hostIDs := make([]int64, 0)
+			for rows.Next() {
+				var hostID int64
+				if rows.Scan(&hostID) == nil {
+					hostIDs = append(hostIDs, hostID)
+				}
+			}
+			rows.Close()
+			for _, hostID := range hostIDs {
+				h.Pool.Invalidate(user.ID, hostID)
+			}
+		}
 	}
 	credential, err := h.SSH.LoadCredential(user.ID, id)
 	if err != nil {
@@ -296,7 +324,10 @@ func (h *CredentialHandler) DeployKey(c *gin.Context) {
 	}
 
 	var req deployKeyRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
 	var credential model.Credential
 	if req.CredentialID != nil && *req.CredentialID > 0 {
 		credential, err = h.SSH.LoadCredential(user.ID, *req.CredentialID)
@@ -411,6 +442,15 @@ func normalizeCredentialRequest(req *credentialRequest, updating bool, current *
 	}
 	if req.AuthType != "password" && req.AuthType != "key" {
 		return errString("认证方式必须为 password 或 key")
+	}
+	if len(req.Password) > 4096 {
+		return errString("密码过长（最多 4 KB）")
+	}
+	if len(req.Passphrase) > 4096 {
+		return errString("私钥口令过长（最多 4 KB）")
+	}
+	if len(req.PrivateKey) > 256*1024 {
+		return errString("私钥过长（最多 256 KB）")
 	}
 	if req.AuthType == "password" {
 		if req.Password == "" && (!updating || current == nil || current.EncryptedPassword == "") {

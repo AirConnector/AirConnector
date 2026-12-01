@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Delete, RefreshRight, Search } from '@element-plus/icons-vue'
-import { sftpTailURL } from '@/api/client'
+import { fetchAccessTicket, sftpTailURL } from '@/api/client'
 import type { SFTPEntry } from '@/types'
 
 const props = defineProps<{
@@ -93,7 +93,7 @@ function clearView() {
   autoScroll.value = true
 }
 
-function connect() {
+async function connect() {
   disconnect()
   if (!props.entry) return
   lines.value = []
@@ -103,7 +103,8 @@ function connect() {
   status.value = 'connecting'
   decoder = new TextDecoder()
   try {
-    const current = new WebSocket(sftpTailURL(props.hostId, props.entry.path, 200))
+    const ticket = await fetchAccessTicket()
+    const current = new WebSocket(sftpTailURL(props.hostId, props.entry.path, 200, ticket))
     socket = current
     current.binaryType = 'arraybuffer'
     current.onopen = () => {

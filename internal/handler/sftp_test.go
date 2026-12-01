@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"airconnector/internal/model"
 )
@@ -187,13 +191,48 @@ func TestPreviewContentType(t *testing.T) {
 	cases := map[string]string{
 		"a.png": "image/png",
 		"a.jpg": "image/jpeg",
-		"a.svg": "image/svg+xml",
 		"a.md":  "text/markdown; charset=utf-8",
 		"a.bin": "application/octet-stream",
 	}
 	for name, want := range cases {
 		if got := previewContentType(name); got != want {
 			t.Fatalf("previewContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+	// Active content must never be served inline on this origin.
+	for _, name := range []string{"a.svg", "a.html", "a.htm", "a.xhtml", "a.js"} {
+		if got := previewContentType(name); got != "application/octet-stream" {
+			t.Fatalf("previewContentType(%q) = %q, must be application/octet-stream", name, got)
+		}
+	}
+}
+
+func TestRequireSameOrigin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		origin string
+		host   string
+		want   bool
+	}{
+		{"", "app.example:8080", true}, // non-browser client
+		{"https://app.example:8080", "app.example:8080", true},
+		{"https://APP.example:8080", "app.example:8080", true},
+		{"https://evil.example", "app.example:8080", false},
+		{"https://app.example:8080", "evil.example:8080", false},
+		{"::not a url::", "app.example:8080", false},
+		{"https://", "app.example:8080", false},
+	}
+	for _, item := range cases {
+		request := httptest.NewRequest(http.MethodGet, "/ws", nil)
+		request.Host = item.host
+		if item.origin != "" {
+			request.Header.Set("Origin", item.origin)
+		}
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = request
+		if got := requireSameOrigin(context); got != item.want {
+			t.Fatalf("origin=%q host=%q: got %v want %v", item.origin, item.host, got, item.want)
 		}
 	}
 }

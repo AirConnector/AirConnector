@@ -23,7 +23,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
 }>()
 
-const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'])
+const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
 const markdownExtensions = new Set(['md', 'markdown'])
 const loading = ref(false)
 const errorMessage = ref('')

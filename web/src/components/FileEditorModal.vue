@@ -22,7 +22,7 @@ import { toml } from '@codemirror/legacy-modes/mode/toml'
 import { css } from '@codemirror/legacy-modes/mode/css'
 import { sql } from '@codemirror/legacy-modes/mode/sql'
 import { sftpApi } from '@/api/sftp'
-import { apiError, sftpDownloadURL } from '@/api/client'
+import { apiError, fetchAccessTicket, sftpDownloadURL } from '@/api/client'
 import { formatBytes } from '@/utils/format'
 import type { SFTPEntry } from '@/types'
 
@@ -243,14 +243,19 @@ async function close() {
   emit('update:modelValue', false)
 }
 
-function download() {
+async function download() {
   if (!props.entry) return
-  const link = document.createElement('a')
-  link.href = sftpDownloadURL(props.hostId, props.entry.path)
-  link.style.display = 'none'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
+  try {
+    const ticket = await fetchAccessTicket()
+    const link = document.createElement('a')
+    link.href = sftpDownloadURL(props.hostId, props.entry.path, ticket)
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } catch (error) {
+    ElMessage.error(apiError(error))
+  }
 }
 
 watch(

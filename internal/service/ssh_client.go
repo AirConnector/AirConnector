@@ -240,7 +240,11 @@ func (s *SSHClient) rememberHostKey(userID, hostID int64, actual string) error {
 	if err != nil {
 		return fmt.Errorf("保存 SSH 主机指纹失败: %w", err)
 	}
-	if affected, _ := result.RowsAffected(); affected == 1 {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("保存 SSH 主机指纹失败: %w", err)
+	}
+	if affected == 1 {
 		return nil
 	}
 	var stored string

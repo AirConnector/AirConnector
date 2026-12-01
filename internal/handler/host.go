@@ -222,10 +222,17 @@ func (h *HostHandler) Update(c *gin.Context) {
 		return
 	}
 
-	// Empty secret inputs deliberately retain the previously stored ciphertext.
+	// Empty secret inputs deliberately retain the previously stored ciphertext,
+	// unless the host now authenticates through a vault credential: the inline
+	// ciphertexts are then dropped so stale secrets do not linger in the DB.
 	encPassword := current.EncryptedPassword
 	encKey := current.EncryptedPK
 	encPassphrase := current.EncryptedPass
+	if req.CredentialID != nil {
+		encPassword = ""
+		encKey = ""
+		encPassphrase = ""
+	}
 	if req.Password != "" {
 		encPassword, err = h.Cipher.Encrypt(req.Password)
 		if err != nil {

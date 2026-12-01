@@ -397,13 +397,22 @@ func (h *SFTPHandler) Upload(c *gin.Context) {
 				return
 			}
 
+			// Only brand-new files get the 0644 default: overwriting must not
+			// widen permissions of existing remote files such as private keys.
+			isNewFile := true
+			if existing, statErr := client.Stat(fullPath); statErr == nil && existing != nil {
+				isNewFile = false
+			}
+
 			file, err := client.OpenFile(fullPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 			if err != nil {
 				_ = part.Close()
 				writeSFTPError(c, err)
 				return
 			}
-			_ = file.Chmod(0o644)
+			if isNewFile {
+				_ = file.Chmod(0o644)
+			}
 			written, copyErr := io.Copy(file, part)
 			closeErr := file.Close()
 			_ = part.Close()
@@ -472,6 +481,7 @@ func (h *SFTPHandler) Download(c *gin.Context) {
 	name := path.Base(target)
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeContent(c.Writer, c.Request, name, info.ModTime(), file)
 }

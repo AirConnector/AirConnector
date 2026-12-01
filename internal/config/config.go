@@ -74,6 +74,9 @@ func Load() (*Config, error) {
 	}
 
 	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {
+		if len(secret) < 32 {
+			return nil, errors.New("APP_JWT_SECRET must be at least 32 characters for HS256")
+		}
 		cfg.JWTSecret = []byte(secret)
 	} else {
 		mac := hmac.New(sha256.New, masterKey)

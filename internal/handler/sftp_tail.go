@@ -28,15 +28,20 @@ func (h *SFTPHandler) Tail(c *gin.Context) {
 	}
 	lines := clamp(parseQueryInt(c, "lines", 200), 10, 2000)
 
+	if !requireSameOrigin(c) {
+		writeError(c, http.StatusForbidden, "非法的 Origin")
+		return
+	}
+
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // origin is validated explicitly above
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(1 << 20)
+	conn.SetReadLimit(64 * 1024)
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()

@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { authApi } from '@/api/auth'
-import { getToken, setStoredToken, TOKEN_KEY, USER_KEY } from '@/api/client'
+import { getToken, onUnauthorized, setStoredToken, TOKEN_KEY, USER_KEY } from '@/api/client'
 import type { AuthUser } from '@/types'
 
 function readStoredUser(): AuthUser | null {
@@ -47,6 +47,12 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
   }
+
+  // Keep in-memory state in sync when the axios layer sees a 401 anywhere.
+  onUnauthorized(() => {
+    token.value = ''
+    user.value = null
+  })
 
   return { token, user, isAuthenticated, isAdmin, login, fetchMe, logout }
 })

@@ -236,7 +236,7 @@ func TestSSHWebSocketIncrementalResumeMetricsAndDetach(t *testing.T) {
 	token := env.mustLogin("userA", "UserAPass123!")
 	hostID := env.createSSHHost(t, token, "ws-e2e", true)
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(10*time.Second, func(output string, controls []map[string]any) bool {
 		return hasControl(controls, "session_meta") && hasControl(controls, "os_info") && connectedState(controls) && strings.Contains(output, "$ ")
 	}) {
@@ -278,7 +278,7 @@ func TestSSHWebSocketIncrementalResumeMetricsAndDetach(t *testing.T) {
 	probe.close()
 	time.Sleep(600 * time.Millisecond)
 
-	resumeURL := fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30&session_id=%s&last_offset=%d", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token, sessionID, cutOffset)
+	resumeURL := wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), fmt.Sprintf("cols=100&rows=30&session_id=%s&last_offset=%d", sessionID, cutOffset))
 	t.Logf("resume url=%s", resumeURL)
 	resumed := dialWS(t, resumeURL)
 	if !resumed.readUntil(12*time.Second, func(output string, controls []map[string]any) bool {
@@ -334,7 +334,7 @@ func TestSSHWebSocketIncrementalResumeMetricsAndDetach(t *testing.T) {
 	}
 
 	// Reattach to the suspended tmux session and then explicitly close it.
-	attached := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30&attach_tmux=%s", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token, tmuxName))
+	attached := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), fmt.Sprintf("cols=100&rows=30&attach_tmux=%s", tmuxName)))
 	if !attached.readUntil(10*time.Second, func(_ string, controls []map[string]any) bool {
 		return hasControl(controls, "session_meta")
 	}) {
@@ -354,7 +354,7 @@ func TestSSHBufferResetAfterOverflow(t *testing.T) {
 	token := env.mustLogin("userA", "UserAPass123!")
 	hostID := env.createSSHHost(t, token, "overflow-e2e", true)
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(10*time.Second, func(output string, controls []map[string]any) bool {
 		return connectedState(controls) && strings.Contains(output, "$ ")
 	}) {
@@ -377,7 +377,7 @@ func TestSSHBufferResetAfterOverflow(t *testing.T) {
 	probe.close()
 	time.Sleep(900 * time.Millisecond)
 
-	replay := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30&session_id=%s&last_offset=0", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token, sessionID))
+	replay := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), fmt.Sprintf("cols=100&rows=30&session_id=%s&last_offset=0", sessionID)))
 	if !replay.readUntil(12*time.Second, func(_ string, controls []map[string]any) bool {
 		return hasControl(controls, "buffer_reset")
 	}) {
@@ -417,7 +417,7 @@ func TestSSHHostKeyMismatchAndTrust(t *testing.T) {
 	if _, err := env.db.Exec("UPDATE hosts SET host_key_fingerprint = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' WHERE id = ?", hostID); err != nil {
 		t.Fatal(err)
 	}
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(8*time.Second, func(_ string, controls []map[string]any) bool {
 		return hasControl(controls, "host_key_mismatch")
 	}) {
@@ -441,7 +441,7 @@ func TestSSHHostKeyMismatchAndTrust(t *testing.T) {
 	if trusted.status != http.StatusOK {
 		t.Fatalf("trust actual key: %d %s", trusted.status, trusted.body)
 	}
-	reconnected := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	reconnected := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !reconnected.readUntil(8*time.Second, func(_ string, controls []map[string]any) bool {
 		for _, control := range controls {
 			if control["type"] == "ssh_state" && control["state"] == "connected" {
@@ -675,7 +675,7 @@ func TestSFTailCleanupLeavesNoZombie(t *testing.T) {
 	_, _ = file.Write([]byte("line1\n"))
 	_ = file.Close()
 
-	probe := dialWSRaw(t, fmt.Sprintf("%s/api/ws/sftp/%d/tail?token=%s&path=%s&lines=50", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token, logPath))
+	probe := dialWSRaw(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/sftp/%d/tail", hostID), fmt.Sprintf("path=%s&lines=50", logPath)))
 	if !probe.readUntil(8*time.Second, func(output string, _ []map[string]any) bool {
 		return strings.Contains(output, "line1")
 	}) {
@@ -912,7 +912,7 @@ func TestSSHLinkBReconnectKeepsTmuxTaskAlive(t *testing.T) {
 	hostID := env.createSSHHost(t, token, "reconnect-e2e", true)
 	marker := fmt.Sprintf("/home/acctest/reconnect-%d.txt", time.Now().UnixNano())
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(10*time.Second, func(output string, controls []map[string]any) bool {
 		return connectedState(controls) && strings.Contains(output, "$ ")
 	}) {
@@ -981,7 +981,7 @@ func TestSSHRawModeReconnectRebuildsShell(t *testing.T) {
 	token := env.mustLogin("userA", "UserAPass123!")
 	hostID := env.createSSHHost(t, token, "raw-e2e", false)
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(10*time.Second, func(_ string, controls []map[string]any) bool {
 		for _, control := range controls {
 			if control["type"] == "session_meta" && control["mode"] == "raw" {
@@ -1023,7 +1023,7 @@ func TestDockerAlpineRawModeAndNohupFallback(t *testing.T) {
 	token := env.mustLogin("userA", "UserAPass123!")
 	hostID := env.createSSHHostAt(t, token, "alpine-raw", testSSHHost(), alpineTestPort(), true)
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(12*time.Second, func(_ string, controls []map[string]any) bool {
 		for _, control := range controls {
 			if control["type"] == "session_meta" && control["mode"] == "raw" {
@@ -1068,7 +1068,7 @@ func TestDockerScreenModeDetection(t *testing.T) {
 	token := env.mustLogin("userA", "UserAPass123!")
 	hostID := env.createSSHHostAt(t, token, "screen-host", testSSHHost(), screenTestPort(), true)
 
-	probe := dialWS(t, fmt.Sprintf("%s/api/ws/ssh/%d?token=%s&cols=100&rows=30", strings.Replace(env.server.URL, "http", "ws", 1), hostID, token))
+	probe := dialWS(t, wsTicketURL(t, env, token, fmt.Sprintf("/api/ws/ssh/%d", hostID), "cols=100&rows=30"))
 	if !probe.readUntil(12*time.Second, func(_ string, controls []map[string]any) bool {
 		for _, control := range controls {
 			if control["type"] == "session_meta" && control["mode"] == "screen" {
@@ -1167,4 +1167,26 @@ func TestDockerCrossUbuntuToAlpineTransfer(t *testing.T) {
 			t.Fatalf("Alpine destination %s = %q, want %q", path, data, want)
 		}
 	}
+}
+
+// wsTicketURL exchanges the bearer token for a one-time ticket and builds a
+// WebSocket URL in the format the browser client now uses.
+func wsTicketURL(t *testing.T, env *apiTestEnv, token string, path string, query string) string {
+	t.Helper()
+	response := env.request(http.MethodPost, "/api/auth/ticket", token, nil, nil)
+	if response.status != http.StatusOK {
+		t.Fatalf("ticket issue failed: %d %s", response.status, response.body)
+	}
+	var payload struct {
+		Ticket string `json:"ticket"`
+		UID    int64  `json:"uid"`
+	}
+	if err := json.Unmarshal(response.body, &payload); err != nil || payload.Ticket == "" {
+		t.Fatalf("invalid ticket response: %s", response.body)
+	}
+	rawURL := strings.Replace(env.server.URL, "http", "ws", 1) + path + "?"
+	if query != "" {
+		rawURL += query + "&"
+	}
+	return rawURL + fmt.Sprintf("uid=%d&ticket=%s", payload.UID, payload.Ticket)
 }

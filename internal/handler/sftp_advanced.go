@@ -94,8 +94,30 @@ func (h *SFTPHandler) ArchiveDownload(c *gin.Context) {
 
 	// Read the first chunk before committing response headers so an immediate
 	// tar failure can still produce a JSON error instead of a corrupt download.
+	// The read is bounded: a hung remote tar must not wedge the handler.
 	firstChunk := make([]byte, 32*1024)
-	n, readErr := stdout.Read(firstChunk)
+	type readResult struct {
+		n   int
+		err error
+	}
+	readCh := make(chan readResult, 1)
+	go func() {
+		n, err := stdout.Read(firstChunk)
+		readCh <- readResult{n: n, err: err}
+	}()
+	var n int
+	var readErr error
+	select {
+	case got := <-readCh:
+		n, readErr = got.n, got.err
+	case <-time.After(60 * time.Second):
+		_ = session.Close()
+		writeError(c, http.StatusGatewayTimeout, "远程打包超时（60 秒无数据）")
+		return
+	case <-c.Request.Context().Done():
+		_ = session.Close()
+		return
+	}
 	if n == 0 {
 		waitErr := session.Wait()
 		message := strings.TrimSpace(stderr.String())

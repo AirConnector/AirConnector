@@ -473,16 +473,16 @@ make docker-build
 
 1. 先通过管理员菜单下载 SQLite 热备份，或复制 `/data/webssh.db`。
 2. 停止旧容器/进程，替换为新镜像或二进制，继续使用原数据卷与同一个 `APP_MASTER_KEY`。
-3. 新版本启动时执行幂等迁移：保留 `credentials`、`hosts.credential_id`、`hosts.host_key_fingerprint` 与 `sftp_bookmarks`，新增 `hosts.persist_session`（默认 1），不修改或删除旧数据。
+3. 新版本启动时执行幂等迁移：保留 `credentials`、`hosts.credential_id`、`hosts.host_key_fingerprint` 与 `sftp_bookmarks`，新增 `hosts.persist_session`（默认 1）与 `users.token_version`（默认 0），不修改或删除旧数据。
 4. 若需要更换主密钥，在停服状态下先执行 `rotate-key`，再用新密钥启动。
-5. 登录冷却状态保存在进程内存中，升级/重启后会自然清空；JWT 与主机凭据保持有效。
+5. 登录冷却状态保存在进程内存中，升级/重启后会自然清空；升级到含 `token_version` 的版本后，首次修改密码会使升级前签发的 JWT 失效（用户需重新登录）。
 
 ## 环境变量
 
 | 变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `APP_MASTER_KEY` | 是 | — | 32 字节主密钥，支持 64 位 Hex 或 32 字节 Base64。非法或缺失时进程立即退出 |
-| `APP_JWT_SECRET` | 否 | 由主密钥 HMAC 派生 | JWT 签名密钥；未设置时按 `HMAC-SHA256(masterKey, "jwt-secret")` 确定性派生 |
+| `APP_JWT_SECRET` | 否 | 由主密钥 HMAC 派生 | JWT 签名密钥；设置时必须 ≥32 字符，未设置时按 `HMAC-SHA256(masterKey, "jwt-secret")` 确定性派生 |
 | `APP_LISTEN_ADDR` | 否 | `:8080` | HTTP 监听地址 |
 | `APP_DB_PATH` | 否 | `./data/webssh.db`（容器内 `/data/webssh.db`） | SQLite 文件路径，自动创建父目录 |
 | `APP_INIT_ADMIN_USER` | 否 | `admin` | 空数据库时初始化的管理员用户名 |
@@ -570,7 +570,8 @@ ghcr.io/airconnector/airconnector
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | 登录；连续失败 3 次返回 `429` 与 `Retry-After` |
 | `GET` | `/api/auth/me` | 当前用户 |
-| `POST` | `/api/auth/change-password` | 修改自己的密码 |
+| `POST` | `/api/auth/ticket` | 用 Bearer JWT 换取单次使用、2 分钟有效的一次性凭据（用于 WS/下载 URL） |
+| `POST` | `/api/auth/change-password` | 修改自己的密码（会使已签发 token 全部失效） |
 | `GET/POST` | `/api/hosts` | 主机列表 / 新增 |
 | `GET/PUT/DELETE` | `/api/hosts/:id` | 主机详情 / 更新 / 删除 |
 | `POST` | `/api/hosts/:id/test` | 测试 SSH 连接并探测系统；指纹变更返回 409 |
@@ -623,27 +624,33 @@ ghcr.io/airconnector/airconnector
 
 - 主机密码、私钥、私钥口令均以 AES-256-GCM 加密后落库；每次使用 12 字节随机 Nonce，存储格式为 `base64(nonce || ciphertext)`。
 - 主机 API 只返回 `has_password`、`has_private_key`、`has_passphrase` 布尔状态，不返回明文或密文。
-- 更新主机时，空凭据字段保留原加密值。
+- 更新主机时，空凭据字段保留原加密值；绑定凭据库凭据后，内联密文会被清空，避免敏感数据滞留。
+- 凭据库 auth_type 在 password/key 之间切换时，旧认证方式的密文同样会被清空。
 - 所有主机、SFTP、WebSocket 查询都强制附带 `user_id`；管理员也不能访问其他用户资产。
-- 指令库：个人库仅创建者可见可改；共享库全部用户可见，仅管理员可写。
-- JWT 每次请求都会回查用户状态，禁用账号立即失效；默认有效期 7 天。
+- 指令库：个人库仅创建者可见可改；共享库全部用户可见，仅管理员可写；指令 UPDATE/DELETE 语句本身带归属谓词。
+- JWT 每次请求都会回查用户状态与 `token_version`；修改密码（自助或管理员重置）、禁用/降权账号都会使已签发 token 立即失效；默认有效期 7 天。`APP_JWT_SECRET` 必须至少 32 字符。
+- 禁用或删除账号时会同时终止该用户全部活跃 SSH 会话（SessionHub）并关闭其 SFTP 连接池。
+- 一次性短时凭据（ticket）：浏览器 WebSocket 与 `<a download>` 无法携带 Authorization 头，客户端先 `POST /api/auth/ticket` 用 Bearer JWT 换取**单次使用、2 分钟有效**的 192 位随机 ticket，再拼入 URL（`?uid=<id>&ticket=<value>`）。ticket 用后即焚、进程内存储（仅存 SHA-256 哈希），泄漏的 URL 最多重放失败一次，不会泄漏 7 天账号会话。该通道仅在精确路由 `/api/ws/*` 与 `/api/sftp/<id>/download` 上接受；长期 JWT 已不再出现在任何 URL 中，下载响应带 `no-store`。
+- WebSocket 握手强制校验 Origin 与 Host 一致，阻断跨站 WebSocket 劫持（CSWSH）。
 - 登录防爆破：同一用户名连续失败 3 次后进入 10 分钟冷却，期间即使密码正确也会返回 `429 Too Many Requests`，并携带 `Retry-After` 与 `retry_after_seconds`。成功登录会立即清零该用户计数。
 - 反代真实 IP：`APP_TRUSTED_PROXIES` 为空时完全忽略 `X-Forwarded-For`；配置可信 IP/CIDR 后使用 Gin `ClientIP()`。除用户维度外，同一客户端 IP 在 10 分钟内失败 10 次也会进入 10 分钟网络层冷却。
 - 冷却计数仅保存在服务进程内存，不写入 SQLite；服务重启后自动清空。不同账号之间的计数互相独立，登录页允许切换到其他账号。
 - 安全响应头包含 CSP、`X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy` 等。
 - 数据库启用 WAL、外键约束与 `busy_timeout=5000`；数据库文件权限设为 `0600`。
 - 在线编辑限制 5 MB，并检查前 512 字节中的 NUL 字节。
-- 上传使用 `multipart.Reader` + `io.Copy` 直接写入 SFTP，不将整个文件缓存在内存或临时磁盘。
+- 上传使用 `multipart.Reader` + `io.Copy` 直接写入 SFTP，不将整个文件缓存在内存或临时磁盘；仅新建文件才设置 `0644`，覆盖上传保留远端原有权限。
 - 上传 `relative_path` 会拒绝 `..`、NUL 和绝对路径逃逸。
 - tar/unzip/chmod 参数使用 Shell 单引号安全转义，打包项拒绝 `/`、`..`、NUL 和以 `-` 开头的参数注入。
 - 凭据库与主机内联凭据共用同一 AES-256-GCM 加密实现；绑定凭据时主机只保存 `credential_id`，读取时再次强校验 `user_id`。
 - 主密钥轮换与 SQLite 热备份均为管理员/运维操作；热备份临时文件在响应结束后自动删除。
 - SSH TOFU：首次连接记录 `SHA256` 指纹；后续指纹不一致直接拒绝，只有用户明确确认后才更新指纹并关闭旧连接。
-- SessionHub：`session_id` 为随机 UUID，恢复前强校验用户与主机归属；`OffsetRingBuffer` 默认 512 KB（可由 `APP_PTY_BUFFER_KB` 调整），A 链路断线宽限默认 120 秒，B 链路后台独立重拨。
+- SessionHub：`session_id` 为随机 UUID，恢复前强校验用户与主机归属；每用户最多 20 个并发会话；同一会话被新连接接管时旧的 WebSocket 会被主动关闭；`OffsetRingBuffer` 默认 512 KB（可由 `APP_PTY_BUFFER_KB` 调整），A 链路断线宽限默认 120 秒，B 链路后台独立重拨。
 - 实时追踪使用独立 SSH exec 通道，WebSocket 关闭时发送 SIGTERM 并关闭 Session，避免远端残留 `tail`；远端检索限制 10 秒和 200 条结果。
-- 文件 Raw 预览限制 10 MB 且强制 `nosniff`；Markdown 使用 `markdown-it` 且禁用原始 HTML，再经 `DOMPurify` 消毒后注入 DOM。
+- 文件 Raw 预览限制 10 MB 且强制 `nosniff`；Content-Type 采用静态白名单，SVG/HTML 等活动内容一律按 `application/octet-stream` 下载而非同源内联渲染；Markdown 使用 `markdown-it` 且禁用原始 HTML，再经 `DOMPurify` 消毒后注入 DOM。
+- 跨服传输按物理端点（Host/Port/Username）识别同机场景，阻断“复制目录到自身内部”的无限递归。
+- SFTP 连接池健康检查不持锁做网络往返且带 10 秒超时，半开 TCP 连接不再阻塞整池。
 - SessionHub 把浏览器 WS（链路 A）与 SSH 会话（链路 B）解耦：A 断开只进入宽限，B 断开只在后台重拨，会话状态、偏移缓冲与指标均在进程内维护。
-- 链路 A 使用 8 字节 BigEndian 偏移帧做增量续传；偏移溢出时先 `buffer_reset` 再发快照，并触发一次 SIGWINCH 强制全屏应用重绘。
+- 链路 A 使用 8 字节 BigEndian 偏移帧做增量续传；偏移溢出时先 `buffer_reset` 再发快照，并触发一次 SIGWINCH 强制全屏应用重绘；终端输入帧上限 64 KB。
 - 链路 B 重拨复用 TOFU 指纹；tmux/screen 名称严格校验，活动 close 会清理远端 `ac_` 会话，detach 则保留远端任务。
 
 > SSH 主机密钥当前采用直连信任模式（未维护 `known_hosts`），适合受控内网。若运行在不可信网络，建议在反向代理或网络层增加额外校验。
@@ -705,3 +712,9 @@ make test-e2e
 - 远端文件名与内容检索、CodeMirror 指定行、图片缩放旋转、Markdown XSS 消毒
 - 单二进制在仅配置 `APP_MASTER_KEY` 的干净目录中启动
 - Dockerfile 使用 `$BUILDPLATFORM` 原生构建前端，并通过 `GOOS/GOARCH` 交叉编译后端；多架构工作流由 GitHub Actions 执行
+- 修改密码/管理员重置后旧 JWT 立即失效（token_version 撤销机制）
+- 禁用账号同时终止其活跃 SSH 会话与 SFTP 池连接
+- WebSocket Origin 校验拒绝跨站握手；WS/下载仅接受一次性短时 ticket
+- 凭据 auth_type 切换与主机绑定凭据后的密文清理
+- Raw 预览对 SVG/HTML 等活动内容一律以 octet-stream 下载
+- 一次性 ticket：签发需 Bearer JWT、单次使用、重放拒绝、跨用户拒绝、过期拒绝、每用户上限淘汰旧 ticket；长期 JWT 不再出现在任何 URL

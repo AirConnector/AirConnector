@@ -35,3 +35,18 @@ func TestParseRejectsWrongSecret(t *testing.T) {
 		t.Fatal("expected signature validation to fail")
 	}
 }
+
+func TestIssueAndParseCarriesTokenVersion(t *testing.T) {
+	manager := NewJWTManager([]byte("test-secret"))
+	token, _, err := manager.Issue(model.User{ID: 7, Username: "bob", Role: "user", TokenVersion: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := manager.Parse(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Ver != 3 {
+		t.Fatalf("token version claim = %d, want 3", claims.Ver)
+	}
+}

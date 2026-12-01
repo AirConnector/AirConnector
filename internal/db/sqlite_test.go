@@ -157,3 +157,33 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 	}
 	_ = database2.Close()
 }
+
+func TestOpenMigratesTokenVersion(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "tokenver.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	rows, err := database.Query("PRAGMA table_info(users)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatal(err)
+		}
+		if name == "token_version" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("users table missing token_version column after migration")
+	}
+}

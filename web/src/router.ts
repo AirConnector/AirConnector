@@ -72,6 +72,17 @@ router.beforeEach(async (to) => {
     }
   }
 
+  // Roles are revalidated server-side on every /users API call; refresh the
+  // cached role on admin route entry so demoted or disabled admins lose the
+  // UI entry point even before their token expires.
+  if (to.meta.admin) {
+    try {
+      await auth.fetchMe()
+    } catch {
+      auth.logout()
+      return { path: '/login', query: { redirect: to.fullPath } }
+    }
+  }
   if (to.meta.admin && !auth.isAdmin) return '/hosts'
   return true
 })

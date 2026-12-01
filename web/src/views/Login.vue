@@ -65,7 +65,9 @@ async function submit() {
     await auth.login(attemptedUsername, form.password)
     window.clearInterval(countdownTimer)
     const raw = route.query.redirect
-    const target = typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/hosts'
+    // Only same-app paths: first char '/', second char must not be a slash or
+    // backslash (both could turn the redirect into a network-path URL).
+    const target = typeof raw === 'string' && /^\/[^/\\]/.test(raw) ? raw : '/hosts'
     await router.replace(target)
   } catch (error) {
     const response = axios.isAxiosError<LoginLockResponse>(error) ? error.response : undefined

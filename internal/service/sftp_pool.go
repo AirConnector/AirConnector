@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -127,10 +128,31 @@ func (p *SFTPPool) checkoutWithRetry(ctx context.Context, userID int64, host mod
 		entry.mu.Unlock()
 		return nil, nil, nil, errors.New("SFTP 会话不可用")
 	}
+	// Hold a checkout while probing so a concurrent reaper cannot close the
+	// entry underneath us, but perform the network round-trip without holding
+	// entry.mu: a half-open TCP connection must not wedge every other waiter.
+	entry.active++
+	client := entry.client
+	sshClient := entry.ssh
+	entry.mu.Unlock()
+
 	// Detached idle connections can look alive locally long after the SSH
 	// transport died. A cheap SFTP round-trip detects that before handing the
 	// client to a handler; a failed check invalidates and rebuilds once.
-	if _, healthErr := entry.client.Stat("/"); healthErr != nil {
+	healthDone := make(chan error, 1)
+	go func() { _, healthErr := client.Stat("/"); healthDone <- healthErr }()
+	healthTimeout := time.After(10 * time.Second)
+	var healthErr error
+	select {
+	case healthErr = <-healthDone:
+	case <-healthTimeout:
+		healthErr = errors.New("SFTP 健康检查超时")
+	case <-ctx.Done():
+		healthErr = ctx.Err()
+	}
+	if healthErr != nil {
+		entry.mu.Lock()
+		entry.active--
 		entry.mu.Unlock()
 		p.invalidateEntry(key, entry)
 		if allowRetry {
@@ -138,10 +160,8 @@ func (p *SFTPPool) checkoutWithRetry(ctx context.Context, userID int64, host mod
 		}
 		return nil, nil, nil, fmt.Errorf("SFTP 会话已失效: %w", healthErr)
 	}
-	entry.active++
+	entry.mu.Lock()
 	entry.lastUsed = time.Now()
-	client := entry.client
-	sshClient := entry.ssh
 	entry.mu.Unlock()
 
 	var releaseOnce sync.Once
@@ -165,6 +185,24 @@ func (p *SFTPPool) Invalidate(userID, hostID int64) {
 	}
 	p.mu.Unlock()
 	if ok {
+		closeSFTPEntry(entry)
+	}
+}
+
+// InvalidateUser closes every pooled connection of one user, e.g. when the
+// account is disabled or deleted.
+func (p *SFTPPool) InvalidateUser(userID int64) {
+	prefix := fmt.Sprintf("%d:", userID)
+	p.mu.Lock()
+	entries := make([]*sftpEntry, 0)
+	for key, entry := range p.entries {
+		if strings.HasPrefix(key, prefix) {
+			delete(p.entries, key)
+			entries = append(entries, entry)
+		}
+	}
+	p.mu.Unlock()
+	for _, entry := range entries {
 		closeSFTPEntry(entry)
 	}
 }

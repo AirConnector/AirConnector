@@ -11,7 +11,30 @@ import (
 )
 
 type UserHandler struct {
-	DB *sql.DB
+	DB   *sql.DB
+	Hub  UserSessionTearer
+	Pool UserPoolInvalidator
+}
+
+// UserSessionTearer is satisfied by *service.SessionHub.
+type UserSessionTearer interface {
+	CloseByUser(userID int64) int
+}
+
+// UserPoolInvalidator is satisfied by *service.SFTPPool.
+type UserPoolInvalidator interface {
+	InvalidateUser(userID int64)
+}
+
+// revokeRuntimeAccess tears down live SSH sessions and pooled SFTP
+// connections after an account is disabled or deleted.
+func (h *UserHandler) revokeRuntimeAccess(userID int64) {
+	if h.Hub != nil {
+		h.Hub.CloseByUser(userID)
+	}
+	if h.Pool != nil {
+		h.Pool.InvalidateUser(userID)
+	}
 }
 
 type userResponse struct {
@@ -167,11 +190,14 @@ func (h *UserHandler) Update(c *gin.Context) {
 		disabledInt = 1
 	}
 	if _, err := h.DB.Exec(
-		"UPDATE users SET role = ?, disabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+		"UPDATE users SET role = ?, disabled = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
 		newRole, disabledInt, targetID,
 	); err != nil {
 		writeInternalError(c, err)
 		return
+	}
+	if newDisabled {
+		h.revokeRuntimeAccess(targetID)
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "用户已更新"})
 }
@@ -200,7 +226,7 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 	result, err := h.DB.Exec(
-		"UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+		"UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
 		string(hash), targetID,
 	)
 	if err != nil {
@@ -211,7 +237,7 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 		writeError(c, http.StatusNotFound, "用户不存在")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "密码已重置"})
+	c.JSON(http.StatusOK, gin.H{"message": "密码已重置，该用户已登录的会话将强制下线"})
 }
 
 func (h *UserHandler) Delete(c *gin.Context) {
@@ -253,5 +279,6 @@ func (h *UserHandler) Delete(c *gin.Context) {
 		writeInternalError(c, err)
 		return
 	}
+	h.revokeRuntimeAccess(targetID)
 	c.JSON(http.StatusOK, gin.H{"message": "用户已删除"})
 }

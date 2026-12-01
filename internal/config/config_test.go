@@ -48,14 +48,23 @@ func TestLoadInstallsDefaultsAndDerivesJWTSecret(t *testing.T) {
 }
 
 func TestLoadUsesExplicitJWTSecret(t *testing.T) {
+	secret := "custom-secret-that-is-long-enough-for-hs256"
 	t.Setenv("APP_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	t.Setenv("APP_JWT_SECRET", "custom-secret")
+	t.Setenv("APP_JWT_SECRET", secret)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(cfg.JWTSecret) != "custom-secret" {
+	if string(cfg.JWTSecret) != secret {
 		t.Fatalf("unexpected JWT secret: %q", cfg.JWTSecret)
+	}
+}
+
+func TestLoadRejectsShortJWTSecret(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("APP_JWT_SECRET", "short")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected short APP_JWT_SECRET to be rejected")
 	}
 }
 

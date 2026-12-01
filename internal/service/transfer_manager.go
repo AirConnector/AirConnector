@@ -156,9 +156,16 @@ func (m *ServerTransferManager) run(ctx context.Context, task *serverTransferTas
 		return
 	}
 	destinationRoot := path.Join(destDir, path.Base(srcPath))
-	if srcHost.ID == dstHost.ID {
+	// Compare the physical endpoint, not the host row ID: two host entries can
+	// point at the same server, and copying a directory into itself would
+	// recurse forever.
+	if samePhysicalHost(srcHost, dstHost) {
 		if destinationRoot == srcPath || strings.HasPrefix(destinationRoot, srcPath+"/") {
 			m.finish(task, errors.New("目标路径不能是源目录本身或位于源目录内"))
+			return
+		}
+		if srcPath == "/" || strings.HasPrefix(destDir, srcPath+"/") {
+			m.finish(task, errors.New("目标目录不能位于源目录内"))
 			return
 		}
 	}
@@ -224,6 +231,12 @@ func randomTransferID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// samePhysicalHost reports whether two host rows target the same server and
+// login, which is the condition that makes self-copy recursion possible.
+func samePhysicalHost(a, b model.Host) bool {
+	return strings.EqualFold(a.Host, b.Host) && a.Port == b.Port && a.Username == b.Username
 }
 
 func measureRemotePath(client *sftp.Client, remotePath string) (int64, error) {

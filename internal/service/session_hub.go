@@ -33,6 +33,9 @@ const (
 
 	sshKeepaliveEvery = 10 * time.Second
 	sshKeepaliveWait  = 5 * time.Second
+
+	// maxSessionsPerUser bounds memory and goroutines per authenticated user.
+	maxSessionsPerUser = 20
 )
 
 var (
@@ -282,6 +285,9 @@ func (h *SessionHub) Create(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if h.sessionsPerUser(userID) >= maxSessionsPerUser {
+		return nil, fmt.Errorf("每用户最多同时保持 %d 个会话，请先关闭部分会话", maxSessionsPerUser)
+	}
 	attachTmux = strings.TrimSpace(attachTmux)
 	if attachTmux != "" && !TmuxSessionNamePattern.MatchString(attachTmux) {
 		return nil, errors.New("挂起会话名称不合法")
@@ -353,6 +359,18 @@ func (h *SessionHub) Get(id string, userID, hostID int64) (*ManagedSession, erro
 		return nil, ErrSessionNotFound
 	}
 	return session, nil
+}
+
+func (h *SessionHub) sessionsPerUser(userID int64) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	count := 0
+	for _, session := range h.sessions {
+		if session.UserID == userID && !session.closed {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *ManagedSession) startSSHPTY(client *ssh.Client, reconnecting bool) error {
@@ -784,6 +802,9 @@ func (s *ManagedSession) Attach(sink SessionSink, lastOffset uint64, cols, rows 
 		s.detachTimer.Stop()
 		s.detachTimer = nil
 	}
+	// Replacing an existing sink must close the superseded WebSocket, or its
+	// handler goroutine would linger until the client goes away on its own.
+	previous := s.sink
 	s.sink = sink
 	s.wsState = WSStateAttached
 	s.cols = cols
@@ -798,6 +819,10 @@ func (s *ManagedSession) Attach(sink SessionSink, lastOffset uint64, cols, rows 
 	data, endOffset, truncated := s.buffer.ReadSince(lastOffset)
 	session := s.session
 	s.mu.Unlock()
+
+	if previous != nil && previous != sink {
+		previous.Close(1000, "replaced by new attachment")
+	}
 
 	writeErr := sink.WriteControl(map[string]any{
 		"type":       "session_meta",
@@ -951,6 +976,23 @@ func (h *SessionHub) CloseByHost(userID, hostID int64) {
 	}
 }
 
+// CloseByUser tears down every live session of one user, e.g. when the account
+// is disabled or deleted by an administrator.
+func (h *SessionHub) CloseByUser(userID int64) int {
+	h.mu.Lock()
+	sessions := make([]*ManagedSession, 0)
+	for _, session := range h.sessions {
+		if session.UserID == userID {
+			sessions = append(sessions, session)
+		}
+	}
+	h.mu.Unlock()
+	for _, session := range sessions {
+		h.closeSession(session, false, 4003, "user session closed", nil)
+	}
+	return len(sessions)
+}
+
 func (h *SessionHub) CloseAll() {
 	h.mu.Lock()
 	sessions := make([]*ManagedSession, 0, len(h.sessions))
@@ -967,6 +1009,23 @@ func (h *SessionHub) Len() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.sessions)
+}
+
+// SeedForTest and SetCtxForTest exist only for external test packages that
+// need to place a bare session in the hub without an SSH transport.
+func (h *SessionHub) SeedForTest(session *ManagedSession) {
+	h.mu.Lock()
+	if h.sessions == nil {
+		h.sessions = make(map[string]*ManagedSession)
+	}
+	h.sessions[session.ID] = session
+	h.mu.Unlock()
+}
+
+func (s *ManagedSession) SetCtxForTest(ctx context.Context, cancel context.CancelFunc) {
+	s.ctx = ctx
+	s.cancel = cancel
+	s.hub = &SessionHub{}
 }
 
 // TmuxSessionInfo is returned by the suspended-session discovery API.

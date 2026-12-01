@@ -20,6 +20,7 @@ type AuthHandler struct {
 	DB      *sql.DB
 	JWT     *auth.JWTManager
 	Limiter *auth.LoginLimiter
+	Tickets *auth.TicketManager
 }
 
 type loginRequest struct {
@@ -48,9 +49,9 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	var user model.User
 	var disabled int
 	err := h.DB.QueryRow(`
-		SELECT id, username, password_hash, role, disabled, created_at, updated_at
+		SELECT id, username, password_hash, role, disabled, token_version, created_at, updated_at
 		FROM users WHERE username = ?`, req.Username,
-	).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &user.CreatedAt, &user.UpdatedAt)
+	).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &user.TokenVersion, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)) != nil {
 		locked, retryAfter, remaining := h.Limiter.RecordFailure(req.Username, clientIP)
 		if locked {
@@ -103,6 +104,27 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	})
 }
 
+// IssueTicket exchanges the bearer JWT for a single-use, short-lived ticket
+// that the browser can put in a WebSocket or download URL. The long-lived JWT
+// itself never appears in a URL.
+func (h *AuthHandler) IssueTicket(c *gin.Context) {
+	if h.Tickets == nil {
+		writeError(c, http.StatusInternalServerError, "一次性凭据服务不可用")
+		return
+	}
+	user := currentUser(c)
+	ticket, expiresAt, err := h.Tickets.Issue(user.ID)
+	if err != nil {
+		writeInternalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ticket":     ticket,
+		"expires_at": expiresAt,
+		"uid":        user.ID,
+	})
+}
+
 type changePasswordRequest struct {
 	CurrentPassword string `json:"current_password"`
 	NewPassword     string `json:"new_password"`
@@ -144,13 +166,13 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		return
 	}
 	if _, err := h.DB.Exec(
-		"UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+		"UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
 		string(newHash), user.ID,
 	); err != nil {
 		writeInternalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "密码已更新"})
+	c.JSON(http.StatusOK, gin.H{"message": "密码已更新，其他已登录会话将强制下线"})
 }
 
 func writeLoginCooldown(c *gin.Context, retryAfter time.Duration) {

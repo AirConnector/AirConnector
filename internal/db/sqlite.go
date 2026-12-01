@@ -186,6 +186,15 @@ CREATE INDEX IF NOT EXISTS idx_cmd_targets_match ON command_os_targets(os_name, 
 	); err != nil {
 		return err
 	}
+	// token_version lets password changes revoke previously issued JWTs.
+	if err := ensureColumn(
+		database,
+		"users",
+		"token_version",
+		"INTEGER NOT NULL DEFAULT 0",
+	); err != nil {
+		return err
+	}
 	return nil
 }
 

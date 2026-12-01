@@ -108,10 +108,82 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 | AC-003 | 高 | Playwright `context.setOffline(true)` 持续 5 秒，第 4 秒盲打 `rm -rf /tmp/should_not_run`，恢复网络后命令被执行 | 离线时 WebSocket 仍为 OPEN，`sendInput` 只检查 socket/wsState，3 秒输入护栏未启动 | [TerminalPane.vue:67](../web/src/components/TerminalPane.vue#L67)、[TerminalPane.vue:264](../web/src/components/TerminalPane.vue#L264)、[TerminalPane.vue:854](../web/src/components/TerminalPane.vue#L854) 增加 `networkOffline` 与 `offline` 事件，离线期间复用 3 秒队列/暂停策略；E2E 回归 |
 | AC-004 | 中 | 并发 `SFTPPool` 空闲回收与 `Close/Invalidate` 时，reaper 在释放 `entry.mu` 后继续读取 `entry.client/entry.ssh` | 回收路径未在同一临界区摘除并捕获连接 | [sftp_pool.go:218](../internal/service/sftp_pool.go#L218) 在 `entry.mu` 内摘除连接并置空后关闭；属并发加固，未构造独立失败用例 |
 
-修复后已重新执行全量 Go race 测试、前端单测/类型检查与 Playwright E2E，结果均为通过。
+### 4.1 2026-12-01 二轮代码审查新增修复（本轮）
+
+| ID | 严重度 | 位置 | 问题 | 修复 |
+| --- | --- | --- | --- | --- |
+| AC-005 | 高 | [sftp_search.go](../internal/handler/sftp_search.go) `previewContentType` | Raw 预览对 `.svg`/未知扩展（含 `.html`）按 `mime.TypeByExtension` 内联返回，远端恶意文件可在应用同源渲染为活动内容（存储型 XSS 面） | 白名单收紧为文本/静态图片，SVG/HTML 一律 `application/octet-stream`；前端同步移除 SVG 预览入口；回归用例 `TestPreviewContentType` 断言 active content 永不内联 |
+| AC-006 | 中 | [middleware/auth.go](../internal/middleware/auth.go) `allowsQueryToken` | 以 `/download` 后缀匹配放行 query token，任何现在/未来以该后缀结尾的路由都会接受 URL 携带的长期 JWT | 二轮先改为精确匹配；三轮演进为一次性 ticket（见 4.4），长期 JWT 的 query 通道已完全移除 |
+| AC-007 | 中 | [ws_ssh.go](../internal/handler/ws_ssh.go)、[sftp_tail.go](../internal/handler/sftp_tail.go) | WebSocket 握手 `InsecureSkipVerify` 跳过 Origin 校验，token 一旦泄漏即可被任意站点发起 CSWSH 接管终端 | 新增 `requireSameOrigin`（Origin host 与 Host 头一致才放行）；单测覆盖同源/跨源/畸形 Origin |
+| AC-008 | 中 | [auth/jwt.go](../internal/auth/jwt.go)、[middleware/auth.go](../internal/middleware/auth.go)、db schema | JWT 7 天有效且无撤销机制：改密/管理员重置密码后旧 token 仍有效 | `users` 新增 `token_version` 列（含迁移）；claims 携带 `ver`，中间件比对，改密/重置/禁用/降权时自增；集成测试 `TestAPIPasswordChangeRevokesIssuedTokens` 验证旧 token 立即 401 |
+| AC-009 | 中 | [user.go](../internal/handler/user.go) | 禁用/删除用户不终止其活跃 SSH 会话与 SFTP 池连接，长连接在账号失效后继续运行 | `UserHandler` 注入 Hub/Pool，禁用/删除后 `CloseByUser` + `InvalidateUser`；集成测试验证 hub 清空 |
+| AC-010 | 中 | [sftp_pool.go](../internal/service/sftp_pool.go) | 健康检查 `Stat("/")` 在持有 `entry.mu` 时执行网络往返，半开连接会让该 (user,host) 所有请求与 reaper 卡死 | 探测移出锁外并带 10 秒超时 + ctx 取消；探测期间先计入 active 防 reaper 误关 |
+| AC-011 | 中 | [transfer_manager.go](../internal/service/transfer_manager.go) | 防自身递归拷贝守卫只比较 host 行 ID；两条 host 记录指向同一物理服务器时可无限递归复制 | 改为按 `Host/Port/Username`（大小写不敏感）比较物理端点，并增加“目标目录位于源目录内”守卫；单测 `TestSamePhysicalHostGuard` |
+| AC-012 | 中 | [credential.go](../internal/handler/credential.go) Update | auth_type 双向切换后，旧认证方式的密文仍无条件写回数据库（敏感数据滞留） | 按最终 auth_type 清空无关密文列；集成测试断言 DB 中密文为空 |
+| AC-013 | 中 | [host.go](../internal/handler/host.go) Update | 绑定 vault 凭据后原内联密码/私钥密文滞留 hosts 表 | 绑定凭据时清空内联密文；集成测试断言 |
+| AC-014 | 中 | [sftp_advanced.go](../internal/handler/sftp_advanced.go) ArchiveDownload | 首读 `stdout.Read` 无超时也不监听 ctx，远端 tar 挂起时 handler goroutine 永久泄漏 | 首读改为带 60 秒超时与 ctx 取消的 select；超时返回 504 |
+| AC-015 | 中 | [credential.go](../internal/handler/credential.go) DeployKey | `_ = c.ShouldBindJSON` 吞掉解析错误，畸形 JSON 静默走“生成新密钥”分支 | 显式 400 拒绝畸形请求体 |
+| AC-016 | 低 | [session_hub.go](../internal/service/session_hub.go) Create | 无每用户会话数上限，认证用户可无限累积会话内存（每会话 512KB 缓冲 + 4 goroutine） | 新增 `maxSessionsPerUser=20` 限制；单测覆盖 |
+| AC-017 | 低 | [session_hub.go](../internal/service/session_hub.go) Attach | 覆盖旧 sink 不关闭旧 WebSocket，僵尸连接累积 | Attach 时主动 `Close(1000, "replaced")` 被替换的 sink；单测 `TestAttachClosesReplacedSink` |
+| AC-018 | 低 | [sftp.go](../internal/handler/sftp.go) Upload | 对已存在文件强制 `Chmod(0644)`，远端 600 私钥被覆盖上传后变全局可读 | 仅新建文件设置 0644，已存在文件保留原权限 |
+| AC-019 | 低 | [sftp.go](../internal/handler/sftp.go) Download | 缺 `Cache-Control: no-store`，带 token 的下载响应可被缓存扩大泄漏面 | 补充 no-store 头 |
+| AC-020 | 低 | [command.go](../internal/handler/command.go) Update/Delete | SQL 不带归属谓词，仅靠前置 `canMutate` 查询（TOCTOU 窗口） | UPDATE/DELETE 语句加 `user_id = ? OR is_shared = 1` 条件 |
+| AC-021 | 低 | [ssh_client.go](../internal/service/ssh_client.go) `rememberHostKey` | 吞掉 `RowsAffected` 错误 | 显式处理错误 |
+| AC-022 | 低 | [config.go](../internal/config/config.go) | `APP_JWT_SECRET` 无最小长度校验，1 字节 HS256 秘密可被暴力破解 | 要求 ≥32 字符；新增正反测试 |
+| AC-023 | 低 | [credential.go](../internal/handler/credential.go) | password/passphrase/private_key 无长度上限（存储 DoS 面） | 分别限 4KB/4KB/256KB |
+| AC-024 | 低 | ws_ssh.go / sftp_tail.go `SetReadLimit` | 终端输入帧允许 8MB/1MB，单连接即可占用大量内存 | 收紧为 64KB（输出侧不受影响） |
+| AC-025 | 中(前端) | [web/src/api/client.ts](../web/src/api/client.ts)、[stores/auth.ts](../web/src/stores/auth.ts) | 401 拦截器只清 localStorage 不重置 Pinia 内存状态，造成短暂“已登录”假象 | 新增 `onUnauthorized` 回调，由 auth store 注册并清空内存态 |
+| AC-026 | 中(前端) | [web/src/router.ts](../web/src/router.ts) | admin 鉴权只信 localStorage 的 role，降权后 UI 入口在 token 过期前不消失 | 进入 admin 路由前强制 `fetchMe` 重新校验（后端仍为权威） |
+| AC-027 | 低(前端) | [web/src/views/Login.vue](../web/src/views/Login.vue) | redirect 校验未拦 `/\evil.com`（反斜杠），存在开放重定向残留面 | 改为 `/^\/[^/\\]/` 正则 |
+| AC-028 | 低(前端) | [web/src/stores/transferQueue.ts](../web/src/stores/transferQueue.ts) | Content-Disposition 文件名未清洗即用于 `<a download>` 与任务名 | 新增 `sanitizeDownloadFilename`（basename 化 + 控制字符过滤） |
+| AC-029 | 低(前端) | [web/src/components/SftpPane.vue](../web/src/components/SftpPane.vue) | 符号链接点击的 `.then` 死代码，加载失败无反馈；普通文件点击无动作 | 修正为：symlink 走 load 解析；普通文件按可预览性打开预览/编辑 |
+
+### 4.2 本轮新增测试
+
+| 层级 | 文件 | 新增内容 |
+| --- | --- | --- |
+| 后端单元 | [internal/middleware/auth_test.go](../internal/middleware/auth_test.go)（新文件） | query-token 路由精确匹配、Bearer 解析、token_version 撤销、禁用用户、RequireAdmin |
+| 后端单元 | [internal/service/core_test.go](../internal/service/core_test.go) | Attach 替换旧 sink、每用户会话上限、samePhysicalHost 守卫 |
+| 后端单元 | [internal/auth/jwt_test.go](../internal/auth/jwt_test.go) | claims 携带 token version |
+| 后端单元 | [internal/db/sqlite_test.go](../internal/db/sqlite_test.go) | token_version 列迁移 |
+| 后端单元 | [internal/handler/sftp_test.go](../internal/handler/sftp_test.go) | requireSameOrigin 同源/跨源矩阵、active-content MIME 拒绝 |
+| 后端单元 | [internal/config/config_test.go](../internal/config/config_test.go) | 短 APP_JWT_SECRET 拒绝 |
+| API 集成 | [api_integration_test.go](../api_integration_test.go) | 改密/重置撤销 token、禁用用户清空 hub、凭据 auth_type 切换密文清空、主机绑定凭据内联密文清空 |
+| 前端单元 | [web/src/utils/__tests__/sessionBridge.spec.ts](../web/src/utils/__tests__/sessionBridge.spec.ts)（新文件） | pending 命令补发、terminal closer 命名空间关闭 |
+
+### 4.3 本轮执行结果
+
+- `CGO_ENABLED=1 go test -race -count=1 ./...`：9 个包全部通过（含新增 `internal/middleware` 包测试）。
+- `cd web && npm run typecheck`：0 错误。
+- `cd web && npm test`（vitest）：14/14 通过（原 11 + 新 3）。
+- SSH testbed 依赖用例（`AIRCONNECTOR_TEST_SSH=1`）按设计跳过；本轮改动未触及 SSH 传输路径，Docker testbed 复测不适用。
+
+### 4.4 2026-12-01 三轮：一次性短时 ticket（替换 URL 中的长期 JWT）
+
+| 项 | 内容 |
+| --- | --- |
+| 背景 | 浏览器 WebSocket 与 `<a download>` 无法设置 Authorization 头，此前把 7 天长期 JWT 直接拼进 URL，会经访问日志/浏览器历史/Referer 泄漏账号会话。 |
+| 方案 | 新增 `TicketManager`（[internal/auth/ticket.go](../internal/auth/ticket.go)）：192 位随机值、单次使用、2 分钟有效、进程内仅存 SHA-256 哈希、每用户上限 64 张（超限淘汰最旧）。客户端先 `POST /api/auth/ticket`（需 Bearer JWT）换取 ticket，再以 `?uid=<id>&ticket=<value>` 建立 WS/下载连接。 |
+| 路由收紧 | middleware 仅在精确路由（`/api/ws/*`、`/api/sftp/<数字>/download`）接受 ticket；长期 JWT 的 query 通道已完全移除（`?token=` 一律 401）。 |
+| 前端 | [client.ts](../web/src/api/client.ts) 新增 `fetchAccessTicket`/`sshWebSocketURL`；TerminalPane、LogTailDialog、FileEditorModal、transferQueue.nativeDownload 均改为先换 ticket 再建连。 |
+| 端点 | `POST /api/auth/ticket`（需 Bearer）返回 `{ticket, uid, expires_at}`。 |
+
+#### 新增测试
+
+| 层级 | 用例 |
+| --- | --- |
+| 单元（[ticket_test.go](../internal/auth/ticket_test.go)） | 单次使用、重放拒绝、跨用户拒绝、过期拒绝与清理、每用户上限淘汰、畸形输入拒绝、并发签发/消费 `-race` |
+| API 集成（[api_integration_test.go](../api_integration_test.go)） | 匿名不能签发、签发成功、ticket 路由外拒绝、`?token=` 长期通道已 401、70 次连发不击穿上限（生命周期测试）；有效 ticket 放行、重放 401、uid 不匹配 401（重放测试） |
+| SSH E2E | `wsTicketURL` 辅助函数替换全部 12 处 `?token=` WS URL（Docker testbed 场景自动覆盖） |
+
+#### 执行结果
+
+- `CGO_ENABLED=1 go test -race -count=1 ./...`：9 包全绿。
+- `cd web && npm run typecheck && npm test`：0 错误、14/14 通过。
 
 ## 5. 已知限制
 
 1. `target-screen` 已验证 screen 模式探测与托管启动，但未做完整的人工 screen 交互回归；tmux 分支有完整 E2E。
 2. 浏览器弱网通过 Playwright `setOffline` 模拟，未使用 `tc netem` 做丢包/延迟/抖动注入。
 3. 压力/容量测试（大量并发会话、超大文件、长时间运行）不在本次范围内；本次以功能正确性、安全边界和故障恢复为主。
+4. 一次性 ticket 保存在进程内存中：重启后所有在途 ticket 失效（客户端自动重新换取，无感知）；多实例部署时每实例独立签发与消费，需配合粘性会话。

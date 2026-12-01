@@ -3,6 +3,14 @@ import axios, { type AxiosError } from 'axios'
 export const TOKEN_KEY = 'airconnector.token'
 export const USER_KEY = 'airconnector.user'
 
+// Registered by the auth store so a 401 response resets in-memory state too,
+// not only localStorage (which would leave the store "authenticated").
+let unauthorizedHandler: (() => void) | null = null
+
+export function onUnauthorized(handler: (() => void) | null) {
+  unauthorizedHandler = handler
+}
+
 export function getToken(): string {
   return localStorage.getItem(TOKEN_KEY) || ''
 }
@@ -33,6 +41,7 @@ api.interceptors.response.use(
     if (status === 401 && !isLogin) {
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USER_KEY)
+      unauthorizedHandler?.()
       if (window.location.pathname !== '/login') {
         const redirect = encodeURIComponent(window.location.pathname + window.location.search)
         window.location.assign(`/login?redirect=${redirect}`)
@@ -60,13 +69,32 @@ export function isCanceled(error: unknown): boolean {
   return axios.isAxiosError(error) && error.code === 'ERR_CANCELED'
 }
 
-export function sftpDownloadURL(hostId: number, path: string): string {
-  const token = encodeURIComponent(getToken())
-  return `/api/sftp/${hostId}/download?path=${encodeURIComponent(path)}&token=${token}`
+export interface AccessTicket {
+  ticket: string
+  uid: number
 }
 
-export function sftpTailURL(hostId: number, path: string, lines = 200): string {
-  const token = encodeURIComponent(getToken())
+// fetchTicket exchanges the long-lived JWT for a single-use, 2-minute ticket.
+// Browser APIs (WebSocket, <a download>) cannot set headers, and putting the
+// JWT itself into a URL would leak the account session via logs/history.
+export async function fetchAccessTicket(): Promise<AccessTicket> {
+  const { data } = await api.post<AccessTicket>('/auth/ticket')
+  if (!data?.ticket) throw new Error('获取一次性凭据失败')
+  return data
+}
+
+export function sftpDownloadURL(hostId: number, path: string, ticket: AccessTicket): string {
+  return `/api/sftp/${hostId}/download?path=${encodeURIComponent(path)}&uid=${ticket.uid}&ticket=${encodeURIComponent(ticket.ticket)}`
+}
+
+export function sftpTailURL(hostId: number, path: string, lines: number, ticket: AccessTicket): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${protocol}//${window.location.host}/api/ws/sftp/${hostId}/tail?path=${encodeURIComponent(path)}&lines=${lines}&token=${token}`
+  return `${protocol}//${window.location.host}/api/ws/sftp/${hostId}/tail?path=${encodeURIComponent(path)}&lines=${lines}&uid=${ticket.uid}&ticket=${encodeURIComponent(ticket.ticket)}`
+}
+
+export function sshWebSocketURL(hostId: number, params: URLSearchParams, ticket: AccessTicket): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  params.set('uid', String(ticket.uid))
+  params.set('ticket', ticket.ticket)
+  return `${protocol}//${window.location.host}/api/ws/ssh/${hostId}?${params.toString()}`
 }

@@ -16,6 +16,7 @@ type Claims struct {
 	UserID   int64  `json:"uid"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	Ver      int64  `json:"ver,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -34,6 +35,7 @@ func (m *JWTManager) Issue(user model.User) (string, time.Time, error) {
 		UserID:   user.ID,
 		Username: user.Username,
 		Role:     user.Role,
+		Ver:      user.TokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   fmt.Sprintf("%d", user.ID),
 			Issuer:    "airconnector",

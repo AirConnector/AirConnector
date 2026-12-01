@@ -3,6 +3,7 @@ package middleware
 import (
 	"database/sql"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,54 +13,101 @@ import (
 )
 
 const (
-	ContextUserKey = "auth_user"
+	ContextUserKey    = "auth_user"
+	ContextTicketAuth = "auth_ticket"
 )
 
 type Auth struct {
-	DB  *sql.DB
-	JWT *auth.JWTManager
+	DB      *sql.DB
+	JWT     *auth.JWTManager
+	Tickets *auth.TicketManager
 }
 
 func (a *Auth) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		token := bearerToken(c.GetHeader("Authorization"))
-		if token == "" && allowsQueryToken(c.Request.URL.Path) {
-			token = strings.TrimSpace(c.Query("token"))
-		}
-		if token == "" {
-			abortJSON(c, http.StatusUnauthorized, "请先登录")
+		if token := bearerToken(c.GetHeader("Authorization")); token != "" {
+			if !a.authorizeBearer(c, token) {
+				return
+			}
+			c.Next()
 			return
 		}
 
-		claims, err := a.JWT.Parse(token)
-		if err != nil {
-			abortJSON(c, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+		// Browser APIs (WebSocket, <a download>) cannot set headers. On exactly
+		// those routes a single-use, 2-minute ticket replaces the long-lived
+		// JWT in the URL, so a leaked URL never leaks the account session.
+		if allowsQueryTicket(c.Request.URL.Path) {
+			ticket := strings.TrimSpace(c.Query("ticket"))
+			if ticket == "" {
+				abortJSON(c, http.StatusUnauthorized, "请先登录")
+				return
+			}
+			user, _ := strconv.ParseInt(c.Query("uid"), 10, 64)
+			if user <= 0 {
+				abortJSON(c, http.StatusUnauthorized, "一次性凭据无效，请刷新页面重试")
+				return
+			}
+			if err := a.Tickets.Consume(user, ticket); err != nil {
+				abortJSON(c, http.StatusUnauthorized, "一次性凭据无效或已使用，请刷新页面重试")
+				return
+			}
+			// A ticket only authenticates one request; the user identity is
+			// re-resolved (and re-checked for disablement) from the database.
+			if !a.authorizeUserID(c, user) {
+				return
+			}
+			c.Set(ContextTicketAuth, true)
+			c.Next()
 			return
 		}
 
-		var user model.User
-		var disabled int
-		err = a.DB.QueryRow(`
-			SELECT id, username, password_hash, role, disabled, created_at, updated_at
-			FROM users WHERE id = ?`, claims.UserID,
-		).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &user.CreatedAt, &user.UpdatedAt)
-		if err == sql.ErrNoRows {
-			abortJSON(c, http.StatusUnauthorized, "用户不存在")
-			return
-		}
-		if err != nil {
-			abortJSON(c, http.StatusInternalServerError, "读取用户失败")
-			return
-		}
-		if disabled != 0 {
-			abortJSON(c, http.StatusForbidden, "账号已被禁用")
-			return
-		}
-		user.Disabled = disabled != 0
-
-		c.Set(ContextUserKey, user)
-		c.Next()
+		abortJSON(c, http.StatusUnauthorized, "请先登录")
 	}
+}
+
+func (a *Auth) authorizeBearer(c *gin.Context, token string) bool {
+	claims, err := a.JWT.Parse(token)
+	if err != nil {
+		abortJSON(c, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+		return false
+	}
+	return a.authorizeUser(c, claims.UserID, claims.Ver)
+}
+
+func (a *Auth) authorizeUserID(c *gin.Context, userID int64) bool {
+	return a.authorizeUser(c, userID, -1)
+}
+
+func (a *Auth) authorizeUser(c *gin.Context, userID, tokenVersion int64) bool {
+	var user model.User
+	var disabled int
+	var storedVersion int64
+	err := a.DB.QueryRow(`
+		SELECT id, username, password_hash, role, disabled, token_version, created_at, updated_at
+		FROM users WHERE id = ?`, userID,
+	).Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &disabled, &storedVersion, &user.CreatedAt, &user.UpdatedAt)
+	if err == sql.ErrNoRows {
+		abortJSON(c, http.StatusUnauthorized, "用户不存在")
+		return false
+	}
+	if err != nil {
+		abortJSON(c, http.StatusInternalServerError, "读取用户失败")
+		return false
+	}
+	if disabled != 0 {
+		abortJSON(c, http.StatusForbidden, "账号已被禁用")
+		return false
+	}
+	if tokenVersion >= 0 && tokenVersion != storedVersion {
+		// The password (or an admin) rotated the token version; every JWT
+		// issued before that moment is now revoked.
+		abortJSON(c, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+		return false
+	}
+	user.Disabled = disabled != 0
+
+	c.Set(ContextUserKey, user)
+	return true
 }
 
 func RequireAdmin() gin.HandlerFunc {
@@ -94,8 +142,24 @@ func bearerToken(header string) string {
 	return ""
 }
 
-func allowsQueryToken(path string) bool {
-	return strings.HasPrefix(path, "/api/ws/") || strings.HasSuffix(path, "/download")
+// allowsQueryTicket permits the single-use ticket fallback only on the exact
+// routes where browser APIs cannot set an Authorization header: the SSH/tail
+// WebSockets and SFTP file downloads. A broad suffix match would silently
+// extend the exposure to any future route ending in /download.
+func allowsQueryTicket(path string) bool {
+	if strings.HasPrefix(path, "/api/ws/") {
+		return true
+	}
+	// /api/sftp/<hostId>/download
+	rest := strings.TrimPrefix(path, "/api/sftp/")
+	segments := strings.Split(rest, "/")
+	if len(segments) != 2 {
+		return false
+	}
+	if _, err := strconv.Atoi(segments[0]); err != nil {
+		return false
+	}
+	return segments[1] == "download"
 }
 
 func abortJSON(c *gin.Context, status int, message string) {

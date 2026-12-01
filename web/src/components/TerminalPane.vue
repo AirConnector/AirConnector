@@ -13,7 +13,7 @@ import {
   RefreshRight,
   Search,
 } from '@element-plus/icons-vue'
-import { getToken } from '@/api/client'
+import { fetchAccessTicket, sshWebSocketURL } from '@/api/client'
 import { useTerminalPrefsStore } from '@/stores/terminalPrefs'
 import { copyText, readClipboard } from '@/utils/clipboard'
 import { displayHost, formatBytes } from '@/utils/format'
@@ -313,6 +313,10 @@ function startReconnect() {
 }
 
 function connect(auto = false) {
+  void connectWithTicket(auto)
+}
+
+async function connectWithTicket(auto = false) {
   if (!terminal || manualClose) return
   if (socket && (socket.readyState === WebSocket.CONNECTING)) return
   window.clearTimeout(reconnectTimer)
@@ -332,20 +336,20 @@ function connect(auto = false) {
     ? (inputPaused.value ? '网络中断，已暂停输入' : '网络波动，重连中...')
     : (everConnected.value ? '正在恢复 SSH 链路…' : '正在建立 SSH 连接…')
 
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const params = new URLSearchParams({
-    token: getToken(),
     cols: String(terminal.cols || 120),
     rows: String(terminal.rows || 36),
     last_offset: String(lastOffset),
   })
   if (currentSessionId.value) params.set('session_id', currentSessionId.value)
   if (currentAttachTmux.value) params.set('attach_tmux', currentAttachTmux.value)
-  const url = `${protocol}//${window.location.host}/api/ws/ssh/${props.host.id}?${params.toString()}`
 
   let current: WebSocket
   try {
-    current = new WebSocket(url)
+    // The long-lived JWT never enters the URL: exchange it for a single-use
+    // 2-minute ticket right before opening the WebSocket.
+    const ticket = await fetchAccessTicket()
+    current = new WebSocket(sshWebSocketURL(props.host.id, params, ticket))
     socket = current
   } catch {
     wsState.value = 'failed'
