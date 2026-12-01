@@ -168,3 +168,32 @@ func TestChmodModePattern(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeFindPattern(t *testing.T) {
+	cases := map[string]string{
+		"nginx":  "nginx",
+		"a*b?c[": `a\*b\?c\[`,
+		`a\b`:    `a\\b`,
+		"目录":     "目录",
+	}
+	for input, want := range cases {
+		if got := escapeFindPattern(input); got != want {
+			t.Fatalf("escapeFindPattern(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestPreviewContentType(t *testing.T) {
+	cases := map[string]string{
+		"a.png": "image/png",
+		"a.jpg": "image/jpeg",
+		"a.svg": "image/svg+xml",
+		"a.md":  "text/markdown; charset=utf-8",
+		"a.bin": "application/octet-stream",
+	}
+	for name, want := range cases {
+		if got := previewContentType(name); got != want {
+			t.Fatalf("previewContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

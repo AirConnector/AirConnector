@@ -8,18 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
 // Config contains the process-level settings required by the application.
 type Config struct {
-	MasterKey      []byte
-	JWTSecret      []byte
-	ListenAddr     string
-	DBPath         string
-	InitAdminUser  string
-	InitAdminPass  string
-	TrustedProxies []string
+	MasterKey       []byte
+	JWTSecret       []byte
+	ListenAddr      string
+	DBPath          string
+	InitAdminUser   string
+	InitAdminPass   string
+	TrustedProxies  []string
+	PTYGraceSeconds int
 }
 
 // Load reads and validates all environment configuration. It intentionally
@@ -35,13 +37,22 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid APP_MASTER_KEY: %w", err)
 	}
 
+	ptyGrace, err := envInt("APP_PTY_GRACE_SECONDS", 60)
+	if err != nil {
+		return nil, fmt.Errorf("invalid APP_PTY_GRACE_SECONDS: %w", err)
+	}
+	if ptyGrace < 0 || ptyGrace > 86400 {
+		return nil, errors.New("APP_PTY_GRACE_SECONDS must be between 0 and 86400")
+	}
+
 	cfg := &Config{
-		MasterKey:      masterKey,
-		ListenAddr:     envOr("APP_LISTEN_ADDR", ":8080"),
-		DBPath:         envOr("APP_DB_PATH", "./data/webssh.db"),
-		InitAdminUser:  envOr("APP_INIT_ADMIN_USER", "admin"),
-		InitAdminPass:  os.Getenv("APP_INIT_ADMIN_PASS"),
-		TrustedProxies: parseList(os.Getenv("APP_TRUSTED_PROXIES")),
+		MasterKey:       masterKey,
+		ListenAddr:      envOr("APP_LISTEN_ADDR", ":8080"),
+		DBPath:          envOr("APP_DB_PATH", "./data/webssh.db"),
+		InitAdminUser:   envOr("APP_INIT_ADMIN_USER", "admin"),
+		InitAdminPass:   os.Getenv("APP_INIT_ADMIN_PASS"),
+		TrustedProxies:  parseList(os.Getenv("APP_TRUSTED_PROXIES")),
+		PTYGraceSeconds: ptyGrace,
 	}
 
 	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {
@@ -90,6 +101,18 @@ func envOr(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func envInt(name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer", name)
+	}
+	return value, nil
 }
 
 func parseList(value string) []string {

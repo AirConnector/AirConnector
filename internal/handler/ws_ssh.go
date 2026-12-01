@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -15,12 +14,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/ssh"
 
+	"airconnector/internal/model"
 	"airconnector/internal/service"
 )
 
 type WSSSHHandler struct {
 	DB  *sql.DB
 	SSH *service.SSHClient
+	PTY *service.PTYManager
 }
 
 type wsControl struct {
@@ -30,6 +31,16 @@ type wsControl struct {
 	Message string `json:"message,omitempty"`
 	Enabled bool   `json:"enabled,omitempty"`
 }
+
+type wsPTYSink struct {
+	writeBytes func([]byte) error
+	writeText  func(any) error
+	close      func(status int, reason string)
+}
+
+func (s *wsPTYSink) WriteOutput(payload []byte) error { return s.writeBytes(payload) }
+func (s *wsPTYSink) WriteControl(value any) error     { return s.writeText(value) }
+func (s *wsPTYSink) Close(status int, reason string)  { s.close(status, reason) }
 
 func (h *WSSSHHandler) Connect(c *gin.Context) {
 	hostID, err := strconv.ParseInt(c.Param("hostId"), 10, 64)
@@ -50,6 +61,7 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 
 	cols := clamp(parseQueryInt(c, "cols", 120), 20, 500)
 	rows := clamp(parseQueryInt(c, "rows", 36), 5, 200)
+	requestedID := c.Query("session_id")
 
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // JWT is carried explicitly in the query string
@@ -66,9 +78,9 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 
 	var writeMu sync.Mutex
 	closeOnce := sync.Once{}
-	closeWS := func(status websocket.StatusCode, reason string) {
+	closeWS := func(status int, reason string) {
 		closeOnce.Do(func() {
-			_ = conn.Close(status, reason)
+			_ = conn.Close(websocket.StatusCode(status), reason)
 		})
 	}
 	writeText := func(value any) error {
@@ -89,113 +101,77 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 		defer writeCancel()
 		return conn.Write(writeCtx, websocket.MessageBinary, payload)
 	}
+	sink := &wsPTYSink{writeBytes: writeBytes, writeText: writeText, close: closeWS}
 
-	sshClient, err := h.SSH.Dial(ctx, host)
+	pty, err := h.PTY.Get(requestedID, user.ID, host.ID)
 	if err != nil {
-		_ = writeText(wsControl{Type: "error", Message: err.Error()})
-		closeWS(websocket.StatusInternalError, "ssh connection failed")
-		return
+		pty = nil
 	}
-	defer sshClient.Close()
-
-	session, err := sshClient.NewSession()
-	if err != nil {
-		_ = writeText(wsControl{Type: "error", Message: "创建 SSH 会话失败: " + err.Error()})
-		closeWS(websocket.StatusInternalError, "ssh session failed")
-		return
-	}
-	defer session.Close()
-
-	if err := session.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{
-		ssh.ECHO:          1,
-		ssh.TTY_OP_ISPEED: 14400,
-		ssh.TTY_OP_OSPEED: 14400,
-	}); err != nil {
-		_ = writeText(wsControl{Type: "error", Message: "请求 PTY 失败: " + err.Error()})
-		closeWS(websocket.StatusInternalError, "pty request failed")
-		return
-	}
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		_ = writeText(wsControl{Type: "error", Message: "打开 SSH 输入流失败"})
-		closeWS(websocket.StatusInternalError, "stdin failed")
-		return
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = writeText(wsControl{Type: "error", Message: "打开 SSH 输出流失败"})
-		closeWS(websocket.StatusInternalError, "stdout failed")
-		return
-	}
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		stderr = nil
-	}
-
-	_ = session.Setenv("LANG", "C.UTF-8")
-	if err := session.Shell(); err != nil {
-		_ = writeText(wsControl{Type: "error", Message: "启动远程 Shell 失败: " + err.Error()})
-		closeWS(websocket.StatusInternalError, "shell failed")
-		return
-	}
-
-	var pumpWG sync.WaitGroup
-	pump := func(reader io.Reader) {
-		defer pumpWG.Done()
-		buffer := make([]byte, 32*1024)
-		for {
-			n, readErr := reader.Read(buffer)
-			if n > 0 {
-				if err := writeBytes(buffer[:n]); err != nil {
-					return
-				}
-			}
-			if readErr != nil {
+	created := false
+	if pty == nil {
+		sshClient, dialErr := h.SSH.Dial(ctx, host)
+		if dialErr != nil {
+			var mismatch *service.HostKeyMismatchError
+			if errors.As(dialErr, &mismatch) {
+				_ = writeText(gin.H{
+					"type":     "host_key_mismatch",
+					"expected": mismatch.Expected,
+					"actual":   mismatch.Actual,
+				})
+				closeWS(int(websocket.StatusPolicyViolation), "host key mismatch")
 				return
 			}
-		}
-	}
-	pumpWG.Add(1)
-	go pump(stdout)
-	if stderr != nil {
-		pumpWG.Add(1)
-		go pump(stderr)
-	}
-
-	metricsToggle := make(chan bool, 4)
-	go runSSHKeepalive(ctx, cancel, sshClient, writeText, closeWS)
-	go runSSHMetrics(ctx, sshClient, metricsToggle, writeText)
-
-	// Probing uses a separate session and is invisible in the interactive PTY.
-	go func() {
-		info, probeErr := service.ProbeOS(sshClient)
-		if probeErr != nil {
+			_ = writeText(wsControl{Type: "error", Message: dialErr.Error()})
+			closeWS(int(websocket.StatusInternalError), "ssh connection failed")
 			return
 		}
-		if _, updateErr := h.DB.Exec(
-			"UPDATE hosts SET os_name = ?, os_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
-			info.Name, info.Version, host.ID, user.ID,
-		); updateErr != nil {
+		pty, err = h.PTY.Create(ctx, user.ID, host.ID, sshClient, cols, rows)
+		if err != nil {
+			_ = sshClient.Close()
+			_ = writeText(wsControl{Type: "error", Message: err.Error()})
+			closeWS(int(websocket.StatusInternalError), "pty creation failed")
 			return
 		}
-		_ = writeText(gin.H{
+		created = true
+	}
+
+	emitOSInfo := func(info *service.OSInfo) error {
+		if info == nil {
+			return nil
+		}
+		return writeText(gin.H{
 			"type":        "os_info",
 			"os_name":     info.Name,
 			"os_version":  info.Version,
 			"pretty_name": info.PrettyName,
 		})
-	}()
-
-	go func() {
-		waitErr := session.Wait()
-		message := "远程会话已结束"
-		if waitErr != nil && !errors.Is(waitErr, io.EOF) {
-			message = "远程会话已结束: " + waitErr.Error()
+	}
+	attachErr := pty.Attach(sink, cols, rows, func(snapshot []byte, info *service.OSInfo) error {
+		if err := writeText(gin.H{"type": "session", "session_id": pty.ID}); err != nil {
+			return err
 		}
-		_ = writeText(gin.H{"type": "exit", "message": message})
-		closeWS(websocket.StatusNormalClosure, "ssh session ended")
-	}()
+		if err := emitOSInfo(info); err != nil {
+			return err
+		}
+		if len(snapshot) > 0 {
+			return writeBytes(snapshot)
+		}
+		return nil
+	})
+	if attachErr != nil {
+		_ = writeText(wsControl{Type: "error", Message: "恢复 PTY 会话失败: " + attachErr.Error()})
+		closeWS(int(websocket.StatusInternalError), "pty attach failed")
+		return
+	}
+	if created {
+		go h.probeAndPublish(user, host, pty)
+	}
+	defer pty.Detach(sink)
+
+	metricsCtx, stopMetrics := context.WithCancel(ctx)
+	defer stopMetrics()
+	metricsToggle := make(chan bool, 4)
+	go runSSHMetrics(metricsCtx, pty.Client, metricsToggle, writeText)
 
 	for {
 		messageType, payload, readErr := conn.Read(ctx)
@@ -205,10 +181,11 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 		switch messageType {
 		case websocket.MessageBinary:
 			if len(payload) > 0 {
-				if _, err := stdin.Write(payload); err != nil {
+				if err := pty.WriteInput(payload); err != nil {
 					cancel()
-					closeWS(websocket.StatusAbnormalClosure, "stdin write failed")
-					goto done
+					closeWS(int(websocket.StatusAbnormalClosure), "stdin write failed")
+					pty.Detach(sink)
+					return
 				}
 			}
 		case websocket.MessageText:
@@ -220,7 +197,7 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 			case "resize":
 				newCols := clamp(control.Cols, 20, 500)
 				newRows := clamp(control.Rows, 5, 200)
-				_ = session.WindowChange(newRows, newCols)
+				_ = pty.Resize(newCols, newRows)
 			case "ping":
 				_ = writeText(wsControl{Type: "pong"})
 			case "metrics_toggle":
@@ -228,15 +205,28 @@ func (h *WSSSHHandler) Connect(c *gin.Context) {
 				case metricsToggle <- control.Enabled:
 				default:
 				}
+			case "close":
+				h.PTY.Close(pty, 1000, "closed by client")
+				cancel()
+				return
 			}
 		}
 	}
+	pty.Detach(sink)
+}
 
-done:
-	cancel()
-	_ = session.Close()
-	_ = sshClient.Close()
-	pumpWG.Wait()
+func (h *WSSSHHandler) probeAndPublish(user model.User, host model.Host, pty *service.PTYSession) {
+	info, err := service.ProbeOS(pty.Client)
+	if err != nil {
+		return
+	}
+	if _, err := h.DB.Exec(
+		"UPDATE hosts SET os_name = ?, os_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+		info.Name, info.Version, host.ID, user.ID,
+	); err != nil {
+		return
+	}
+	pty.SetOSInfo(info)
 }
 
 func clamp(value, minimum, maximum int) int {
@@ -247,37 +237,6 @@ func clamp(value, minimum, maximum int) int {
 		return maximum
 	}
 	return value
-}
-
-func runSSHKeepalive(
-	ctx context.Context,
-	cancel context.CancelFunc,
-	client *ssh.Client,
-	writeText func(any) error,
-	closeWS func(websocket.StatusCode, string),
-) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	failures := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := service.SendKeepalive(client, 10*time.Second); err != nil {
-				failures++
-				if failures >= 3 {
-					_ = writeText(wsControl{Type: "error", Message: "SSH 连接已断开"})
-					cancel()
-					closeWS(websocket.StatusAbnormalClosure, "ssh keepalive failed")
-					_ = client.Close()
-					return
-				}
-				continue
-			}
-			failures = 0
-		}
-	}
 }
 
 func runSSHMetrics(

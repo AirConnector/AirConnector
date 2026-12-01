@@ -40,4 +40,8 @@ export const hostsApi = {
     const { data } = await api.post<HostPingResult[]>('/hosts/ping', { host_ids: hostIds }, { timeout: 15_000 })
     return data
   },
+  async trustHostKey(id: number, fingerprint: string) {
+    const { data } = await api.post<{ message: string; host: Host }>(`/hosts/${id}/trust-host-key`, { fingerprint })
+    return data
+  },
 }

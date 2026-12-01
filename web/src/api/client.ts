@@ -64,3 +64,9 @@ export function sftpDownloadURL(hostId: number, path: string): string {
   const token = encodeURIComponent(getToken())
   return `/api/sftp/${hostId}/download?path=${encodeURIComponent(path)}&token=${token}`
 }
+
+export function sftpTailURL(hostId: number, path: string, lines = 200): string {
+  const token = encodeURIComponent(getToken())
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${window.location.host}/api/ws/sftp/${hostId}/tail?path=${encodeURIComponent(path)}&lines=${lines}&token=${token}`
+}

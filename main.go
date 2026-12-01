@@ -140,15 +140,17 @@ func runServer() {
 	sshClient := &service.SSHClient{DB: database, Cipher: cipher}
 	sftpPool := service.NewSFTPPool(sshClient, 10*time.Minute)
 	defer sftpPool.Close()
+	ptyManager := service.NewPTYManager(time.Duration(cfg.PTYGraceSeconds) * time.Second)
+	defer ptyManager.CloseAll()
 
 	transferManager := service.NewServerTransferManager(sftpPool)
 
 	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter}
 	userHandler := &handler.UserHandler{DB: database}
-	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
+	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool, PTY: ptyManager}
 	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
 	commandHandler := &handler.CommandHandler{DB: database}
-	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient}
+	wsHandler := &handler.WSSSHHandler{DB: database, SSH: sshClient, PTY: ptyManager}
 	sftpHandler := &handler.SFTPHandler{DB: database, SSH: sshClient, Pool: sftpPool, Transfers: transferManager}
 	adminHandler := &handler.AdminHandler{
 		DB:   database,
@@ -249,6 +251,7 @@ func buildRouter(
 		private.PUT("/hosts/:id", hostHandler.Update)
 		private.DELETE("/hosts/:id", hostHandler.Delete)
 		private.POST("/hosts/:id/test", hostHandler.Test)
+		private.POST("/hosts/:id/trust-host-key", hostHandler.TrustHostKey)
 		private.POST("/hosts/:id/deploy-key", credentialHandler.DeployKey)
 
 		private.GET("/credentials", credentialHandler.List)
@@ -275,11 +278,17 @@ func buildRouter(
 		private.POST("/sftp/:hostId/archive-download", sftpHandler.ArchiveDownload)
 		private.POST("/sftp/:hostId/extract", sftpHandler.Extract)
 		private.POST("/sftp/:hostId/chmod", sftpHandler.Chmod)
+		private.GET("/sftp/:hostId/raw", sftpHandler.Raw)
+		private.POST("/sftp/:hostId/search", sftpHandler.Search)
+		private.GET("/sftp/:hostId/bookmarks", sftpHandler.ListBookmarks)
+		private.POST("/sftp/:hostId/bookmarks", sftpHandler.CreateBookmark)
+		private.DELETE("/sftp/:hostId/bookmarks/:bookmarkId", sftpHandler.DeleteBookmark)
 		private.POST("/sftp/transfer", sftpHandler.StartServerTransfer)
 		private.GET("/sftp/transfer/:taskId", sftpHandler.GetServerTransfer)
 		private.POST("/sftp/transfer/:taskId/cancel", sftpHandler.CancelServerTransfer)
 
 		private.GET("/ws/ssh/:hostId", wsHandler.Connect)
+		private.GET("/ws/sftp/:hostId/tail", sftpHandler.Tail)
 
 		admin := private.Group("/users")
 		admin.Use(middleware.RequireAdmin())

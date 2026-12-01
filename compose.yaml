@@ -14,6 +14,7 @@ services:
       APP_INIT_ADMIN_USER: ${APP_INIT_ADMIN_USER:-admin}
       APP_INIT_ADMIN_PASS: ${APP_INIT_ADMIN_PASS:-}
       APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-}
+      APP_PTY_GRACE_SECONDS: ${APP_PTY_GRACE_SECONDS:-60}
       TZ: ${TZ:-UTC}
     volumes:
       - airconnector-data:/data

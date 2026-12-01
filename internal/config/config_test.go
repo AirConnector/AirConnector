@@ -37,6 +37,9 @@ func TestLoadInstallsDefaultsAndDerivesJWTSecret(t *testing.T) {
 	if len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("trusted proxies should default to empty: %+v", cfg.TrustedProxies)
 	}
+	if cfg.PTYGraceSeconds != 60 {
+		t.Fatalf("PTY grace should default to 60, got %d", cfg.PTYGraceSeconds)
+	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("jwt-secret"))
 	if !hmac.Equal(cfg.JWTSecret, mac.Sum(nil)) {
@@ -53,6 +56,26 @@ func TestLoadUsesExplicitJWTSecret(t *testing.T) {
 	}
 	if string(cfg.JWTSecret) != "custom-secret" {
 		t.Fatalf("unexpected JWT secret: %q", cfg.JWTSecret)
+	}
+}
+
+func TestPTYGraceSeconds(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("APP_PTY_GRACE_SECONDS", "15")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PTYGraceSeconds != 15 {
+		t.Fatalf("got %d, want 15", cfg.PTYGraceSeconds)
+	}
+	t.Setenv("APP_PTY_GRACE_SECONDS", "-1")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected negative PTY grace to fail")
+	}
+	t.Setenv("APP_PTY_GRACE_SECONDS", "not-a-number")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected malformed PTY grace to fail")
 	}
 }
 

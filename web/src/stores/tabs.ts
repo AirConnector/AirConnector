@@ -11,6 +11,7 @@ export interface WorkspaceTab {
   osName: string
   osVersion: string
   prettyName: string
+  sessionId?: string
 }
 
 const STORAGE_KEY = 'airconnector.tabs.v1'
@@ -69,6 +70,7 @@ export const useTabsStore = defineStore('tabs', () => {
       osName: host.os_name || '',
       osVersion: host.os_version || '',
       prettyName: '',
+      sessionId: '',
     }
     tabs.value.push(tab)
     activeKey.value = key
@@ -112,6 +114,11 @@ export const useTabsStore = defineStore('tabs', () => {
     if (tab) tab.host = host
   }
 
+  function setSession(key: string, sessionId: string) {
+    const tab = tabs.value.find((item) => item.key === key)
+    if (tab) tab.sessionId = sessionId
+  }
+
   return {
     tabs,
     activeKey,
@@ -123,5 +130,6 @@ export const useTabsStore = defineStore('tabs', () => {
     setMode,
     updateOS,
     updateHost,
+    setSession,
   }
 })

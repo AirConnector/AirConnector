@@ -2,8 +2,10 @@ package handler
 
 import (
 	"database/sql"
+	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +23,10 @@ type HostHandler struct {
 	Cipher *appcrypto.AESGCM
 	SSH    *service.SSHClient
 	Pool   *service.SFTPPool
+	PTY    *service.PTYManager
 }
+
+var hostKeyFingerprintPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
 type hostRequest struct {
 	Name         string `json:"name"`
@@ -45,7 +50,7 @@ func (h *HostHandler) List(c *gin.Context) {
 		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
 		       h.credential_id, COALESCE(c.name, ''),
-		       h.os_name, h.os_version, h.remark, h.created_at, h.updated_at
+		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.created_at, h.updated_at
 		FROM hosts h
 		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
 		WHERE h.user_id = ? ORDER BY h.group_name ASC, h.name ASC, h.id ASC`, user.ID)
@@ -309,6 +314,16 @@ func (h *HostHandler) Test(c *gin.Context) {
 
 	client, err := h.SSH.Dial(c.Request.Context(), host)
 	if err != nil {
+		var mismatch *service.HostKeyMismatchError
+		if errors.As(err, &mismatch) {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":    "SSH 主机指纹已变更，请确认后信任新指纹",
+				"code":     "host_key_mismatch",
+				"expected": mismatch.Expected,
+				"actual":   mismatch.Actual,
+			})
+			return
+		}
 		writeError(c, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -327,6 +342,49 @@ func (h *HostHandler) Test(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "连接成功", "os_info": info})
+}
+
+type trustHostKeyRequest struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (h *HostHandler) TrustHostKey(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var req trustHostKeyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	fingerprint := strings.TrimSpace(req.Fingerprint)
+	if !hostKeyFingerprintPattern.MatchString(fingerprint) {
+		writeError(c, http.StatusBadRequest, "指纹格式必须为 SHA256:<base64>")
+		return
+	}
+	user := currentUser(c)
+	result, err := h.DB.Exec(`
+		UPDATE hosts SET host_key_fingerprint = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND user_id = ?`, fingerprint, id, user.ID)
+	if err != nil {
+		writeInternalError(c, err)
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(c, http.StatusNotFound, "主机不存在")
+		return
+	}
+	h.Pool.Invalidate(user.ID, id)
+	if h.PTY != nil {
+		h.PTY.CloseByHost(user.ID, id)
+	}
+	host, err := h.SSH.LoadHost(user.ID, id)
+	if err != nil {
+		writeInternalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "已信任新的 SSH 主机指纹", "host": host.Public()})
 }
 
 func (h *HostHandler) applyCredentialBinding(req *hostRequest, userID int64) error {
@@ -497,7 +555,7 @@ func scanHost(scanner interface{ Scan(...any) error }) (model.Host, error) {
 		&host.ID, &host.UserID, &host.Name, &host.GroupName, &host.Host, &port, &host.Username, &host.AuthType,
 		&host.EncryptedPassword, &host.EncryptedPK, &host.EncryptedPass,
 		&credentialID, &host.CredentialName,
-		&host.OSName, &host.OSVersion, &host.Remark, &host.CreatedAt, &host.UpdatedAt,
+		&host.OSName, &host.OSVersion, &host.Remark, &host.HostKeyFingerprint, &host.CreatedAt, &host.UpdatedAt,
 	)
 	host.Port = port
 	if credentialID.Valid {

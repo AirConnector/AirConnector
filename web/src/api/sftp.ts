@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { SFTPListResponse, SFTPReadResponse, ServerTransfer } from '@/types'
+import type { RemoteSearchResult, SFTPBookmark, SFTPListResponse, SFTPReadResponse, ServerTransfer } from '@/types'
 
 export const sftpApi = {
   async list(hostId: number, path: string, showHidden: boolean, sort = 'name', order = 'asc') {
@@ -71,5 +71,32 @@ export const sftpApi = {
   async cancelTransfer(taskId: string) {
     const { data } = await api.post<ServerTransfer>(`/sftp/transfer/${taskId}/cancel`)
     return data
+  },
+  async bookmarks(hostId: number) {
+    const { data } = await api.get<SFTPBookmark[]>(`/sftp/${hostId}/bookmarks`)
+    return data
+  },
+  async createBookmark(hostId: number, name: string, path: string) {
+    const { data } = await api.post<SFTPBookmark>(`/sftp/${hostId}/bookmarks`, { name, path })
+    return data
+  },
+  async deleteBookmark(hostId: number, bookmarkId: number) {
+    const { data } = await api.delete<{ message: string }>(`/sftp/${hostId}/bookmarks/${bookmarkId}`)
+    return data
+  },
+  async search(hostId: number, payload: { base_dir: string; query: string; mode: 'filename' | 'content'; max_results: number }) {
+    const { data } = await api.post<RemoteSearchResult[]>(`/sftp/${hostId}/search`, payload, { timeout: 15_000 })
+    return data
+  },
+  async raw(hostId: number, path: string) {
+    const response = await api.get<Blob>(`/sftp/${hostId}/raw`, {
+      params: { path },
+      responseType: 'blob',
+      timeout: 30_000,
+    })
+    return {
+      blob: response.data,
+      contentType: String(response.headers['content-type'] || 'application/octet-stream'),
+    }
   },
 }

@@ -5,7 +5,7 @@
 AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理工具。浏览器直接连接 AirConnector，AirConnector 再以 SSH/SFTP 直连目标 Linux 主机，不依赖任何外部中间件。
 
 - **后端**：Go 1.22+ · Gin · coder/websocket · x/crypto/ssh · pkg/sftp · modernc.org/sqlite
-- **前端**：Vue 3 · TypeScript · Vite · Element Plus · xterm.js · CodeMirror 6
+- **前端**：Vue 3 · TypeScript · Vite · Element Plus · xterm.js · CodeMirror 6 · markdown-it · DOMPurify
 - **存储**：单机 SQLite（WAL 模式），敏感凭据使用 AES-256-GCM 加密
 - **交付**：前端构建产物通过 `embed.FS` 内嵌，最终产物是单个可执行文件
 
@@ -28,7 +28,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 > - 新增功能追加新 ID；删除功能时删除对应条目，并在提交信息中注明功能 ID。
 > - 仅修改实现而未同步本清单的变更不应合并。
 >
-> 清单最后核对：2026-12-01 · v1.1
+> 清单最后核对：2026-12-01 · v1.2
 
 ### 认证、用户与登录保护
 
@@ -72,6 +72,8 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `HOST-14` 主机端口测活：2 秒 TCP 超时、最多 20 并发，返回在线状态与毫秒延迟
 - [x] `HOST-15` 主机列表展示端口测活结果与凭据库绑定状态
 
+- [x] `HOST-16` SSH 主机 SHA-256 指纹 TOFU 记录、变更拒绝、显式信任接口与高警示确认弹窗
+
 ### Web 终端
 
 - [x] `TERM-01` 基于 xterm.js 的 Web 终端，WebSocket Binary Frame 传输 PTY 原始字节流
@@ -98,6 +100,16 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `TERM-22` 分屏广播模式：键盘输入、粘贴与指令执行同步到全部参与窗格，边框高亮提示
 - [x] `TERM-23` 无 Agent 指标条：每 4 秒采集 Load/Mem/Disk，支持开关、隐藏与阈值着色
 - [x] `TERM-24` 终端指标在切后台或隐藏时停止采集，重新可见时恢复
+
+- [x] `TERM-25` 服务端 PTY 托管池：UUID `session_id`、用户/主机绑定、128 KB 环形输出缓冲
+- [x] `TERM-26` WebSocket 非主动断开进入 detached 宽限期，`APP_PTY_GRACE_SECONDS` 默认 60 秒
+- [x] `TERM-27` 携带相同 `session_id` 重连时回放环形缓冲、取消清理计时器并同步 PTY 尺寸
+- [x] `TERM-28` 主动 `{"type":"close"}` 立即销毁 SSH/PTY；宽限期超时自动回收
+- [x] `TERM-29` 标签列表与 `session_id` 实时写入 sessionStorage，F5 后自动恢复并重连
+- [x] `TERM-30` 终端日志一键导出完整 scrollback 文本，文件名 `<host>-YYYYMMDD-HHMMSS.log`
+- [x] `TERM-31` 全局 `Ctrl/Cmd+K` 命令面板，xterm 自定义键盘处理避免向远端发送控制字符
+- [x] `TERM-32` 命令面板模糊检索主机、已打开会话与当前 OS 适配指令，支持 ↑/↓/Enter/Esc 纯键盘操作
+- [x] `TERM-33` 命令面板执行占位符指令时复用参数填写弹窗，并支持跨路由挂载终端后的指令排队
 
 ### 常用指令库
 
@@ -154,6 +166,16 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `SFTP-32` 跨服任务并入全局传输队列，支持源/目标主机进度展示
 - [x] `SFTP-33` SFTP 空白处/目录行右键“在此目录打开终端”，自动切换终端并发送安全转义的 `cd`
 
+- [x] `SFTP-34` `sftp_bookmarks` 表与按用户/主机隔离的书签增删查接口
+- [x] `SFTP-35` SFTP 路径栏收藏星标、书签下拉列表、一键跳转与快捷删除
+- [x] `SFTP-36` WebSocket 日志追踪接口，`tail -n -F`、10–2000 行限制与关闭时远端进程清理
+- [x] `SFTP-37` 只读日志追踪抽屉：关键词高亮、自动滚底/滚动暂停、继续滚动与清屏
+- [x] `SFTP-38` 远端 `find`/`grep` 检索接口，10 秒超时、最多 200 条、文件名/内容双模式
+- [x] `SFTP-39` SFTP 工具栏远端检索面板、结果抽屉、目录定位与 CodeMirror 指定行打开
+- [x] `SFTP-40` 只读文件 Raw 流式接口，10 MB 上限、扩展名 Content-Type 与 `nosniff`
+- [x] `SFTP-41` 图片预览：缩放、旋转、重置与原始分辨率显示
+- [x] `SFTP-42` Markdown 预览：`markdown-it` 渲染 + `DOMPurify` 消毒后注入 DOM
+
 ### 凭据库（Credential Vault）
 
 - [x] `CRED-01` 新增用户级 `credentials` 表，密码、私钥、口令均以 AES-256-GCM 加密存储
@@ -189,6 +211,14 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `SEC-16` 打包/解压/递归 chmod 参数执行 Shell 单引号转义与路径穿越校验
 - [x] `SEC-17` 凭据库与主机查询绑定当前用户；用户/备份等管理接口要求管理员权限
 
+- [x] `SEC-18` 首次连接自动记录 `ssh.FingerprintSHA256`，后续握手进行常量时间指纹比对
+- [x] `SEC-19` 指纹变更时拒绝连接；信任接口严格校验 `SHA256:<43字符base64>` 并清理旧 SFTP/PTY
+- [x] `SEC-20` PTY `session_id` 绑定 `user_id` 与 `host_id`，跨用户/主机不可接管或回放
+- [x] `SEC-21` detached PTY 宽限回收与主动 close 立即释放 SSH Session/Client
+- [x] `SEC-22` tail/search 参数全部 Shell 单引号转义，tail 关闭发送 SIGTERM 并关闭通道
+- [x] `SEC-23` Raw 预览仅接受绝对路径，限制 10 MB 并强制 `X-Content-Type-Options: nosniff`
+- [x] `SEC-24` Markdown 禁用原始 HTML、DOMPurify 白名单消毒；日志高亮先逃逸 HTML 再加入 `<mark>`
+
 ### 界面与交互
 
 - [x] `UI-01` Vue 3 + TypeScript + Element Plus 后台管理界面
@@ -204,6 +234,9 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `UI-11` 主机凭据来源选择、密钥部署弹窗、SSH config 导入预览和端口测活
 - [x] `UI-12` 分屏布局、广播状态、监控状态条、搜索条与外观配置弹窗
 - [x] `UI-13` 管理员下拉菜单下载 SQLite 热备份，侧边栏展示版本号
+
+- [x] `UI-14` 全局命令面板、终端日志导出按钮与 TOFU 指纹变更高警示弹窗
+- [x] `UI-15` SFTP 书签星标/下拉、远端检索抽屉、实时日志抽屉、图片与 Markdown 预览弹窗
 
 ### 构建、部署与运维
 
@@ -226,6 +259,11 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - [x] `OPS-17` 凭据与主机表使用幂等迁移（`CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` + `ALTER TABLE`）
 - [x] `OPS-18` Docker Compose 支持 APP_TRUSTED_PROXIES 与 CLI 运维说明
 
+- [x] `OPS-19` 新增 `APP_PTY_GRACE_SECONDS` 环境变量并接入 Docker/Compose 默认值 60
+- [x] `OPS-20` 幂等迁移新增 `hosts.host_key_fingerprint` 与 `sftp_bookmarks` 表
+- [x] `OPS-21` 增加 RingBuffer、PTY UUID、TOFU 指纹、搜索转义/预览 MIME 与旧库迁移测试
+- [x] `OPS-22` v1.2.0 版本、Commit、构建时间注入与 README 功能基线同步发布
+
 ### 边界与非目标
 
 以下内容不属于当前版本功能范围，使用无状态编号保留边界定义：
@@ -242,6 +280,9 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 - `LIM-10` 在线解压依赖目标机已安装 `tar` / `unzip`，目录打包依赖目标机已安装 `tar`
 - `LIM-11` 跨服传输与指令广播不提供断点续传；取消后需重新发起
 - `LIM-12` 终端状态监控仅支持已实现的 Linux `/proc` 与 `df -P /` 采集口径
+- `LIM-13` PTY 托管池仅存在于单进程内存；进程重启后未重连的会话无法恢复
+- `LIM-14` 实时追踪依赖目标机提供 `tail`；远端检索依赖 `find`/`grep`，文件预览上限 10 MB
+- `LIM-15` 单个 PTY 仅保留一个活动 WebSocket sink；新连接会替换并关闭旧连接
 
 ## 快速开始
 
@@ -363,7 +404,7 @@ docker logs airconnector
 
 首次启动时，随机管理员密码会出现在容器日志中。数据持久化在 `airconnector-data` 卷的 `/data/webssh.db`。
 
-部署在 Nginx/Caddy/Traefik 后方时，请显式设置可信代理网段，否则登录限流只会看到网关地址：
+部署在 Nginx/Caddy/Traefik 后方时，请显式设置可信代理网段，否则登录限流只会看到网关地址。浏览器刷新后的 PTY 宽限期可通过 `APP_PTY_GRACE_SECONDS` 调整（默认 60 秒）：
 
 ```bash
 -e APP_TRUSTED_PROXIES="127.0.0.1,172.16.0.0/12,10.0.0.0/8"
@@ -401,7 +442,7 @@ make docker-build
 
 1. 先通过管理员菜单下载 SQLite 热备份，或复制 `/data/webssh.db`。
 2. 停止旧容器/进程，替换为新镜像或二进制，继续使用原数据卷与同一个 `APP_MASTER_KEY`。
-3. 新版本启动时执行幂等迁移：新增 `credentials` 表、为 `hosts` 增加 `credential_id` 列和索引，不修改或删除旧数据。
+3. 新版本启动时执行幂等迁移：保留 `credentials`、`hosts.credential_id`，新增 `hosts.host_key_fingerprint` 与 `sftp_bookmarks`，不修改或删除旧数据。
 4. 若需要更换主密钥，在停服状态下先执行 `rotate-key`，再用新密钥启动。
 5. 登录冷却状态保存在进程内存中，升级/重启后会自然清空；JWT 与主机凭据保持有效。
 
@@ -416,6 +457,7 @@ make docker-build
 | `APP_INIT_ADMIN_USER` | 否 | `admin` | 空数据库时初始化的管理员用户名 |
 | `APP_INIT_ADMIN_PASS` | 否 | 随机生成并打印 | 空数据库时初始化的管理员密码 |
 | `APP_TRUSTED_PROXIES` | 否 | 空（不信任代理头） | 逗号分隔的可信反向代理 IP/CIDR。配置后 Gin 使用 `ClientIP()` 识别真实客户端 IP |
+| `APP_PTY_GRACE_SECONDS` | 否 | `60` | 浏览器断开后保留托管 PTY 的宽限秒数，`0` 表示立即回收，最大 86400 |
 
 ## 项目结构
 
@@ -448,6 +490,9 @@ make docker-build
 │       ├── sftp.go             # SFTP 浏览、上传、下载、在线读写
 │       ├── sftp_advanced.go    # 打包、解压、chmod
 │       ├── sftp_transfer.go    # 跨服直传 API
+│       ├── sftp_bookmarks.go   # SFTP 目录书签
+│       ├── sftp_search.go      # 远端检索与 Raw 预览
+│       ├── sftp_tail.go        # WebSocket 日志追踪
 │       └── admin.go            # 版本信息与 SQLite 热备份
 ├── web/                        # Vue 3 + Vite 源码
 ├── webdist/                    # 构建后的前端资源（嵌入二进制）
@@ -493,10 +538,11 @@ ghcr.io/airconnector/airconnector
 | `POST` | `/api/auth/change-password` | 修改自己的密码 |
 | `GET/POST` | `/api/hosts` | 主机列表 / 新增 |
 | `GET/PUT/DELETE` | `/api/hosts/:id` | 主机详情 / 更新 / 删除 |
-| `POST` | `/api/hosts/:id/test` | 测试 SSH 连接并探测系统 |
+| `POST` | `/api/hosts/:id/test` | 测试 SSH 连接并探测系统；指纹变更返回 409 |
 | `POST` | `/api/hosts/import-ssh-config` | 解析 SSH config 预览 |
 | `POST` | `/api/hosts/ping` | 批量 TCP 端口测活 |
 | `POST` | `/api/hosts/:id/deploy-key` | 部署 Ed25519 公钥 |
+| `POST` | `/api/hosts/:id/trust-host-key` | 显式信任新的 SSH 主机指纹 |
 | `GET/POST` | `/api/credentials` | 凭据库列表 / 新增 |
 | `POST` | `/api/credentials/generate-key` | 生成 Ed25519 密钥 |
 | `GET` | `/api/credentials/:id/public-key` | 查看公钥 |
@@ -514,6 +560,12 @@ ghcr.io/airconnector/airconnector
 | `POST` | `/api/sftp/:hostId/archive-download` | 多选目录/文件流式打包下载 |
 | `POST` | `/api/sftp/:hostId/extract` | 在线解压 tar.gz/tgz/tar/zip |
 | `POST` | `/api/sftp/:hostId/chmod` | 修改权限，可递归 |
+| `GET` | `/api/sftp/:hostId/bookmarks` | 当前主机目录书签 |
+| `POST` | `/api/sftp/:hostId/bookmarks` | 新增目录书签 |
+| `DELETE` | `/api/sftp/:hostId/bookmarks/:bookmarkId` | 删除目录书签 |
+| `POST` | `/api/sftp/:hostId/search` | 远端文件名/内容检索 |
+| `GET` | `/api/sftp/:hostId/raw` | 只读文件预览流，最大 10 MB |
+| `GET` | `/api/ws/sftp/:hostId/tail` | WebSocket `tail -f` 日志追踪 |
 | `POST` | `/api/sftp/transfer` | 创建跨服务器流式直传任务 |
 | `GET` | `/api/sftp/transfer/:taskId` | 查询跨服传输进度 |
 | `POST` | `/api/sftp/transfer/:taskId/cancel` | 取消跨服传输 |
@@ -546,6 +598,10 @@ WebSocket 帧约定：
 - tar/unzip/chmod 参数使用 Shell 单引号安全转义，打包项拒绝 `/`、`..`、NUL 和以 `-` 开头的参数注入。
 - 凭据库与主机内联凭据共用同一 AES-256-GCM 加密实现；绑定凭据时主机只保存 `credential_id`，读取时再次强校验 `user_id`。
 - 主密钥轮换与 SQLite 热备份均为管理员/运维操作；热备份临时文件在响应结束后自动删除。
+- SSH TOFU：首次连接记录 `SHA256` 指纹；后续指纹不一致直接拒绝，只有用户明确确认后才更新指纹并关闭旧连接。
+- PTY 托管：`session_id` 为随机 UUID，恢复前强校验用户与主机归属；环形缓冲最多 128 KB，主动关闭立即释放，断线宽限默认 60 秒。
+- 实时追踪使用独立 SSH exec 通道，WebSocket 关闭时发送 SIGTERM 并关闭 Session，避免远端残留 `tail`；远端检索限制 10 秒和 200 条结果。
+- 文件 Raw 预览限制 10 MB 且强制 `nosniff`；Markdown 使用 `markdown-it` 且禁用原始 HTML，再经 `DOMPurify` 消毒后注入 DOM。
 
 > SSH 主机密钥当前采用直连信任模式（未维护 `known_hosts`），适合受控内网。若运行在不可信网络，建议在反向代理或网络层增加额外校验。
 
@@ -576,5 +632,10 @@ cd web && npm run typecheck && npm run build
 - SSH config 解析预览、TCP 端口测活
 - `APP_TRUSTED_PROXIES` 真实 IP 限流、`rotate-key` 事务轮换、管理员热备份、版本信息
 - 旧数据库仅含旧版表结构时可幂等新增 `credentials` 表与 `hosts.credential_id` 列且不丢数据
+- PTY 会话断开后 3 秒宽限内重连回放、超时生成新会话、主动关闭释放远端进程
+- 全局 `Ctrl+K` 命令面板跨路由执行指令、主机/会话切换、参数弹窗与无终端页面的指令排队
+- TOFU 首次记录、数据库指纹篡改后的 WebSocket 告警、信任接口更新与自动重连
+- 终端日志导出、SFTP 书签增删/跳转、tail 流式输出/关键词/清屏/无残留进程
+- 远端文件名与内容检索、CodeMirror 指定行、图片缩放旋转、Markdown XSS 消毒
 - 单二进制在仅配置 `APP_MASTER_KEY` 的干净目录中启动
 - Dockerfile 使用 `$BUILDPLATFORM` 原生构建前端，并通过 `GOOS/GOARCH` 交叉编译后端；多架构工作流由 GitHub Actions 执行

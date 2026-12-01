@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -27,6 +28,17 @@ type OSInfo struct {
 	PrettyName string `json:"pretty_name"`
 }
 
+// HostKeyMismatchError is returned during the SSH handshake when the observed
+// host key differs from the fingerprint previously stored for the host.
+type HostKeyMismatchError struct {
+	Expected string
+	Actual   string
+}
+
+func (e *HostKeyMismatchError) Error() string {
+	return "SSH 主机指纹已变更"
+}
+
 func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 	var h model.Host
 	var credentialID sql.NullInt64
@@ -34,7 +46,7 @@ func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 		SELECT h.id, h.user_id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		       h.encrypted_password, h.encrypted_private_key, h.encrypted_passphrase,
 		       h.credential_id, COALESCE(c.name, ''),
-		       h.os_name, h.os_version, h.remark, h.created_at, h.updated_at
+		       h.os_name, h.os_version, h.remark, h.host_key_fingerprint, h.created_at, h.updated_at
 		FROM hosts h
 		LEFT JOIN credentials c ON c.id = h.credential_id AND c.user_id = h.user_id
 		WHERE h.id = ? AND h.user_id = ?`, hostID, userID,
@@ -42,7 +54,7 @@ func (s *SSHClient) LoadHost(userID, hostID int64) (model.Host, error) {
 		&h.ID, &h.UserID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&h.EncryptedPassword, &h.EncryptedPK, &h.EncryptedPass,
 		&credentialID, &h.CredentialName,
-		&h.OSName, &h.OSVersion, &h.Remark, &h.CreatedAt, &h.UpdatedAt,
+		&h.OSName, &h.OSVersion, &h.Remark, &h.HostKeyFingerprint, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		return model.Host{}, err
@@ -190,7 +202,7 @@ func (s *SSHClient) Dial(ctx context.Context, h model.Host) (*ssh.Client, error)
 	config := &ssh.ClientConfig{
 		User:            h.Username,
 		Auth:            methods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // hosts are private per-user assets without a managed known_hosts store
+		HostKeyCallback: s.hostKeyCallback(h),
 		Timeout:         12 * time.Second,
 		ClientVersion:   "SSH-2.0-AirConnector",
 	}
@@ -200,6 +212,45 @@ func (s *SSHClient) Dial(ctx context.Context, h model.Host) (*ssh.Client, error)
 		return nil, fmt.Errorf("SSH 认证失败: %w", err)
 	}
 	return ssh.NewClient(sshConn, chans, reqs), nil
+}
+
+func (s *SSHClient) hostKeyCallback(h model.Host) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		actual := ssh.FingerprintSHA256(key)
+		expected := strings.TrimSpace(h.HostKeyFingerprint)
+		if expected == "" {
+			return s.rememberHostKey(h.UserID, h.ID, actual)
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1 {
+			return nil
+		}
+		return &HostKeyMismatchError{Expected: expected, Actual: actual}
+	}
+}
+
+func (s *SSHClient) rememberHostKey(userID, hostID int64, actual string) error {
+	result, err := s.DB.Exec(`
+		UPDATE hosts SET host_key_fingerprint = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND user_id = ?
+		  AND (host_key_fingerprint IS NULL OR host_key_fingerprint = '')`,
+		actual, hostID, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("保存 SSH 主机指纹失败: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 1 {
+		return nil
+	}
+	var stored string
+	if err := s.DB.QueryRow(
+		"SELECT host_key_fingerprint FROM hosts WHERE id = ? AND user_id = ?", hostID, userID,
+	).Scan(&stored); err != nil {
+		return fmt.Errorf("读取 SSH 主机指纹失败: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(stored)), []byte(actual)) == 1 {
+		return nil
+	}
+	return &HostKeyMismatchError{Expected: stored, Actual: actual}
 }
 
 // ProbeOS runs in a separate, non-interactive SSH session so it never touches

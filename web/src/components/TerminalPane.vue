@@ -18,11 +18,15 @@ import { useTerminalPrefsStore } from '@/stores/terminalPrefs'
 import { copyText, readClipboard } from '@/utils/clipboard'
 import { displayHost, formatBytes } from '@/utils/format'
 import type { Host, OSInfo, TerminalMetrics } from '@/types'
+import HostKeyMismatchDialog from '@/components/HostKeyMismatchDialog.vue'
+import { registerTerminalCloser } from '@/utils/sessionBridge'
 
 const props = defineProps<{
   host: Host
   visible: boolean
   broadcast?: boolean
+  sessionKey: string
+  sessionId?: string
 }>()
 
 const emit = defineEmits<{
@@ -30,6 +34,7 @@ const emit = defineEmits<{
   status: [status: ConnectionStatus]
   data: [data: string]
   focus: []
+  session: [sessionId: string]
 }>()
 
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
@@ -50,6 +55,10 @@ const searchResults = ref('')
 const metrics = ref<TerminalMetrics | null>(null)
 const metricsEnabled = ref(localStorage.getItem('airconnector.metrics.enabled') !== '0')
 const pageVisible = ref(!document.hidden)
+const currentSessionId = ref(props.sessionId || '')
+const mismatchOpen = ref(false)
+const mismatchExpected = ref('')
+const mismatchActual = ref('')
 
 let terminal: Terminal | null = null
 let fitAddon: FitAddon | null = null
@@ -61,6 +70,8 @@ let pingTimer = 0
 let toastTimer = 0
 let manualClose = false
 let hasConnected = false
+let unregisterCloser: (() => void) | null = null
+let pendingInput = ''
 const encoder = new TextEncoder()
 
 const statusText = computed(() => {
@@ -76,7 +87,7 @@ const statusText = computed(() => {
   }
 })
 
-const showReconnectBar = computed(() => status.value === 'error' || status.value === 'disconnected')
+const showReconnectBar = computed(() => !mismatchOpen.value && (status.value === 'error' || status.value === 'disconnected'))
 const endpoint = computed(() => displayHost(props.host.host, props.host.port))
 const memPercent = computed(() => {
   if (!metrics.value || !metrics.value.mem_total_mb) return 0
@@ -145,7 +156,10 @@ function sendMetricsToggle(enabled: boolean) {
 }
 
 function sendInput(data: string) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (pendingInput.length + data.length <= 64 * 1024) pendingInput += data
+    return
+  }
   socket.send(encoder.encode(data))
 }
 
@@ -162,6 +176,7 @@ function connect() {
     cols: String(terminal.cols || 120),
     rows: String(terminal.rows || 36),
   })
+  if (currentSessionId.value) params.set('session_id', currentSessionId.value)
   const url = `${protocol}//${window.location.host}/api/ws/ssh/${props.host.id}?${params.toString()}`
 
   let current: WebSocket
@@ -182,6 +197,14 @@ function connect() {
     terminal?.focus()
     sendResize()
     sendMetricsToggle(props.visible && pageVisible.value && metricsEnabled.value)
+    if (pendingInput) {
+      try {
+        socket.send(encoder.encode(pendingInput))
+        pendingInput = ''
+      } catch {
+        // Keep the pending input for the next successful connection.
+      }
+    }
     window.clearInterval(pingTimer)
     pingTimer = window.setInterval(() => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }))
@@ -206,8 +229,21 @@ function connect() {
         mem_used_mb?: number
         mem_total_mb?: number
         disk_percent?: number
+        session_id?: string
+        expected?: string
+        actual?: string
       }
-      if (message.type === 'os_info' && message.os_name) {
+      if (message.type === 'session' && message.session_id) {
+        currentSessionId.value = message.session_id
+        emit('session', message.session_id)
+      } else if (message.type === 'host_key_mismatch') {
+        mismatchExpected.value = message.expected || ''
+        mismatchActual.value = message.actual || ''
+        mismatchOpen.value = true
+        currentSessionId.value = ''
+        emit('session', '')
+        setStatus('error', 'SSH 主机指纹已变更，等待安全确认')
+      } else if (message.type === 'os_info' && message.os_name) {
         emit('osInfo', {
           os_name: message.os_name || '',
           os_version: message.os_version || '',
@@ -225,6 +261,8 @@ function connect() {
         setStatus('error', text)
         writeSystemMessage(text, '31')
       } else if (message.type === 'exit') {
+        currentSessionId.value = ''
+        emit('session', '')
         setStatus('disconnected', message.message || '远程会话已结束')
         writeSystemMessage(message.message || '远程会话已结束', '33')
       }
@@ -358,6 +396,60 @@ function closeSearch() {
   terminal?.focus()
 }
 
+function exportLog() {
+  if (!terminal) return
+  const buffer = terminal.buffer.active
+  const lines: string[] = []
+  for (let index = 0; index < buffer.length; index += 1) {
+    lines.push(buffer.getLine(index)?.translateToString(true) || '')
+  }
+  const text = lines.join('\n').replace(/\n+$/, '\n')
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  const safeHost = props.host.name.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'terminal'
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${safeHost}-${stamp}.log`
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  showToast(`已导出 ${buffer.length} 行终端日志`)
+}
+
+function closeSession() {
+  manualClose = true
+  window.clearInterval(pingTimer)
+  const activeSocket = socket
+  socket = null
+  if (activeSocket?.readyState === WebSocket.OPEN) {
+    try {
+      activeSocket.send(JSON.stringify({ type: 'close' }))
+    } catch {
+      // The socket may already be closing.
+    }
+    activeSocket.close(1000, 'tab closed')
+  } else {
+    activeSocket?.close()
+  }
+  currentSessionId.value = ''
+  pendingInput = ''
+  emit('session', '')
+}
+
+function onHostKeyTrusted() {
+  mismatchOpen.value = false
+  mismatchExpected.value = ''
+  mismatchActual.value = ''
+  currentSessionId.value = ''
+  emit('session', '')
+  reconnect()
+}
+
 function toggleMetrics() {
   metricsEnabled.value = !metricsEnabled.value
   localStorage.setItem('airconnector.metrics.enabled', metricsEnabled.value ? '1' : '0')
@@ -383,6 +475,11 @@ function attachTerminalEvents() {
     if (modifier && event.shiftKey && event.code === 'KeyF') {
       event.preventDefault()
       toggleSearch()
+      return false
+    }
+    if (modifier && event.code === 'KeyK') {
+      event.preventDefault()
+      window.dispatchEvent(new CustomEvent('airconnector:open-palette'))
       return false
     }
     if (event.key === 'Escape' && searchOpen.value) {
@@ -476,7 +573,10 @@ function onVisibilityChange() {
 
 watch(
   () => props.host.id,
-  () => reconnect(),
+  () => {
+    if (currentSessionId.value) closeSession()
+    reconnect()
+  },
 )
 
 watch(
@@ -486,6 +586,7 @@ watch(
 
 onMounted(() => {
   createTerminal()
+  unregisterCloser = registerTerminalCloser(props.sessionKey, closeSession)
   void document.fonts?.ready.then(() => scheduleFit())
   window.addEventListener('focus', scheduleFit)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -498,6 +599,9 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(fitFrame)
   window.removeEventListener('focus', scheduleFit)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  unregisterCloser?.()
+  unregisterCloser = null
+  pendingInput = ''
   resizeObserver?.disconnect()
   sendMetricsToggle(false)
   socket?.close()
@@ -523,6 +627,7 @@ defineExpose({
   },
   fit: scheduleFit,
   reconnect,
+  closeSession,
 })
 </script>
 
@@ -596,6 +701,11 @@ defineExpose({
       </div>
     </Transition>
 
+    <button v-if="!searchOpen" type="button" class="terminal-export" title="导出终端日志" @click="exportLog">
+      <el-icon><Download /></el-icon>
+      <span>导出日志</span>
+    </button>
+
     <div
       ref="container"
       class="terminal-host"
@@ -645,6 +755,8 @@ defineExpose({
       <div class="status-right">
         <span class="shortcut-hint"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd> 搜索</span>
         <span class="status-divider" />
+        <span class="shortcut-hint"><kbd>Ctrl</kbd><kbd>K</kbd> 命令</span>
+        <span class="status-divider" />
         <button
           type="button"
           class="metrics-toggle"
@@ -660,6 +772,15 @@ defineExpose({
         <span class="reconnect-index mono" :title="`重连次数 ${reconnectNonce}`">ssh</span>
       </div>
     </footer>
+
+    <HostKeyMismatchDialog
+      v-model="mismatchOpen"
+      :host-id="host.id"
+      :host-name="host.name"
+      :expected="mismatchExpected"
+      :actual="mismatchActual"
+      @trusted="onHostKeyTrusted"
+    />
   </div>
 </template>
 
@@ -677,6 +798,31 @@ defineExpose({
   box-shadow:
     0 18px 48px rgba(7, 19, 31, 0.15),
     inset 0 1px rgba(255, 255, 255, 0.025);
+}
+
+.terminal-export {
+  position: absolute;
+  z-index: 6;
+  top: 9px;
+  right: 11px;
+  height: 25px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #1d3a4b;
+  border-radius: 5px;
+  background: rgba(10, 27, 40, 0.86);
+  color: #6f91a3;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  cursor: pointer;
+  backdrop-filter: blur(5px);
+}
+
+.terminal-export:hover {
+  border-color: #2d5d64;
+  color: #7ed7c8;
 }
 
 .terminal-host {

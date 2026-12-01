@@ -13,65 +13,68 @@ type User struct {
 }
 
 type Host struct {
-	ID                int64     `json:"id"`
-	UserID            int64     `json:"-"`
-	Name              string    `json:"name"`
-	GroupName         string    `json:"group_name"`
-	Host              string    `json:"host"`
-	Port              int       `json:"port"`
-	Username          string    `json:"username"`
-	AuthType          string    `json:"auth_type"`
-	EncryptedPassword string    `json:"-"`
-	EncryptedPK       string    `json:"-"`
-	EncryptedPass     string    `json:"-"`
-	CredentialID      *int64    `json:"credential_id"`
-	CredentialName    string    `json:"credential_name"`
-	OSName            string    `json:"os_name"`
-	OSVersion         string    `json:"os_version"`
-	Remark            string    `json:"remark"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                 int64     `json:"id"`
+	UserID             int64     `json:"-"`
+	Name               string    `json:"name"`
+	GroupName          string    `json:"group_name"`
+	Host               string    `json:"host"`
+	Port               int       `json:"port"`
+	Username           string    `json:"username"`
+	AuthType           string    `json:"auth_type"`
+	EncryptedPassword  string    `json:"-"`
+	EncryptedPK        string    `json:"-"`
+	EncryptedPass      string    `json:"-"`
+	CredentialID       *int64    `json:"credential_id"`
+	CredentialName     string    `json:"credential_name"`
+	OSName             string    `json:"os_name"`
+	OSVersion          string    `json:"os_version"`
+	Remark             string    `json:"remark"`
+	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type HostResponse struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	GroupName      string    `json:"group_name"`
-	Host           string    `json:"host"`
-	Port           int       `json:"port"`
-	Username       string    `json:"username"`
-	AuthType       string    `json:"auth_type"`
-	HasPassword    bool      `json:"has_password"`
-	HasPrivateKey  bool      `json:"has_private_key"`
-	HasPassphrase  bool      `json:"has_passphrase"`
-	CredentialID   *int64    `json:"credential_id"`
-	CredentialName string    `json:"credential_name"`
-	OSName         string    `json:"os_name"`
-	OSVersion      string    `json:"os_version"`
-	Remark         string    `json:"remark"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                 int64     `json:"id"`
+	Name               string    `json:"name"`
+	GroupName          string    `json:"group_name"`
+	Host               string    `json:"host"`
+	Port               int       `json:"port"`
+	Username           string    `json:"username"`
+	AuthType           string    `json:"auth_type"`
+	HasPassword        bool      `json:"has_password"`
+	HasPrivateKey      bool      `json:"has_private_key"`
+	HasPassphrase      bool      `json:"has_passphrase"`
+	CredentialID       *int64    `json:"credential_id"`
+	CredentialName     string    `json:"credential_name"`
+	OSName             string    `json:"os_name"`
+	OSVersion          string    `json:"os_version"`
+	Remark             string    `json:"remark"`
+	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 func (h Host) Public() HostResponse {
 	return HostResponse{
-		ID:             h.ID,
-		Name:           h.Name,
-		GroupName:      h.GroupName,
-		Host:           h.Host,
-		Port:           h.Port,
-		Username:       h.Username,
-		AuthType:       h.AuthType,
-		HasPassword:    h.EncryptedPassword != "",
-		HasPrivateKey:  h.EncryptedPK != "",
-		HasPassphrase:  h.EncryptedPass != "",
-		CredentialID:   h.CredentialID,
-		CredentialName: h.CredentialName,
-		OSName:         h.OSName,
-		OSVersion:      h.OSVersion,
-		Remark:         h.Remark,
-		CreatedAt:      h.CreatedAt,
-		UpdatedAt:      h.UpdatedAt,
+		ID:                 h.ID,
+		Name:               h.Name,
+		GroupName:          h.GroupName,
+		Host:               h.Host,
+		Port:               h.Port,
+		Username:           h.Username,
+		AuthType:           h.AuthType,
+		HasPassword:        h.EncryptedPassword != "",
+		HasPrivateKey:      h.EncryptedPK != "",
+		HasPassphrase:      h.EncryptedPass != "",
+		CredentialID:       h.CredentialID,
+		CredentialName:     h.CredentialName,
+		OSName:             h.OSName,
+		OSVersion:          h.OSVersion,
+		Remark:             h.Remark,
+		HostKeyFingerprint: h.HostKeyFingerprint,
+		CreatedAt:          h.CreatedAt,
+		UpdatedAt:          h.UpdatedAt,
 	}
 }
 
@@ -127,4 +130,13 @@ func (c Credential) Public() CredentialResponse {
 		CreatedAt:     c.CreatedAt,
 		UpdatedAt:     c.UpdatedAt,
 	}
+}
+
+type SFTPBookmark struct {
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"-"`
+	HostID    int64     `json:"host_id"`
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	CreatedAt time.Time `json:"created_at"`
 }

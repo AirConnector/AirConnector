@@ -29,6 +29,7 @@ export interface Host {
   os_name: string
   os_version: string
   remark: string
+  host_key_fingerprint: string
   created_at: string
   updated_at: string
 }
@@ -198,4 +199,25 @@ export interface TerminalMetrics {
   mem_used_mb: number
   mem_total_mb: number
   disk_percent: number
+}
+
+
+export interface SFTPBookmark {
+  id: number
+  host_id: number
+  name: string
+  path: string
+  created_at: string
+}
+
+export interface RemoteSearchResult {
+  path: string
+  line: number
+  preview: string
+  is_dir: boolean
+}
+
+export interface RawFileResponse {
+  blob: Blob
+  contentType: string
 }

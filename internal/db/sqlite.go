@@ -109,11 +109,25 @@ CREATE TABLE IF NOT EXISTS hosts (
     os_name TEXT DEFAULT '',
     os_version TEXT DEFAULT '',
     remark TEXT DEFAULT '',
+    host_key_fingerprint TEXT DEFAULT '',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_hosts_user_id ON hosts(user_id);
+
+CREATE TABLE IF NOT EXISTS sftp_bookmarks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    host_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE,
+    UNIQUE(user_id, host_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_sftp_bookmarks_host ON sftp_bookmarks(user_id, host_id);
 
 CREATE TABLE IF NOT EXISTS commands (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,6 +168,14 @@ CREATE INDEX IF NOT EXISTS idx_cmd_targets_match ON command_os_targets(os_name, 
 	}
 	if _, err := database.Exec("CREATE INDEX IF NOT EXISTS idx_hosts_credential_id ON hosts(credential_id)"); err != nil {
 		return fmt.Errorf("create credential index: %w", err)
+	}
+	if err := ensureColumn(
+		database,
+		"hosts",
+		"host_key_fingerprint",
+		"TEXT DEFAULT ''",
+	); err != nil {
+		return err
 	}
 	return nil
 }

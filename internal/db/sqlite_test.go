@@ -61,6 +61,7 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 	defer database.Close()
 
 	foundCredentialColumn := false
+	foundFingerprintColumn := false
 	rows, err := database.Query("PRAGMA table_info(hosts)")
 	if err != nil {
 		t.Fatal(err)
@@ -76,10 +77,16 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 		if name == "credential_id" {
 			foundCredentialColumn = true
 		}
+		if name == "host_key_fingerprint" {
+			foundFingerprintColumn = true
+		}
 	}
 	_ = rows.Close()
 	if !foundCredentialColumn {
 		t.Fatal("credential_id column was not added to the legacy hosts table")
+	}
+	if !foundFingerprintColumn {
+		t.Fatal("host_key_fingerprint column was not added to the legacy hosts table")
 	}
 
 	var count int
@@ -96,6 +103,13 @@ VALUES (1, 'old-host', '127.0.0.1', 'root', 'password', 'ciphertext');
 	}
 	if credentialTable != 1 {
 		t.Fatal("credentials table was not created")
+	}
+	var bookmarkTable int
+	if err := database.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sftp_bookmarks'").Scan(&bookmarkTable); err != nil {
+		t.Fatal(err)
+	}
+	if bookmarkTable != 1 {
+		t.Fatal("sftp_bookmarks table was not created")
 	}
 
 	fkRows, err := database.Query("PRAGMA foreign_key_list(hosts)")

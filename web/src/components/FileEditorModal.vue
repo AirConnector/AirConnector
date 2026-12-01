@@ -30,6 +30,7 @@ const props = defineProps<{
   modelValue: boolean
   hostId: number
   entry: SFTPEntry | null
+  line?: number
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -172,6 +173,14 @@ function createEditor() {
   })
   editorView = new EditorView({ state, parent: editorHost.value })
   editorView.focus()
+  if (props.line && props.line > 0) {
+    const lineNumber = Math.min(props.line, state.doc.lines)
+    const position = state.doc.line(lineNumber).from
+    editorView.dispatch({
+      selection: { anchor: position },
+      effects: EditorView.scrollIntoView(position, { y: 'center' }),
+    })
+  }
 }
 
 async function load() {

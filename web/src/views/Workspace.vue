@@ -8,6 +8,7 @@ import { hostsApi } from '@/api/hosts'
 import { apiError } from '@/api/client'
 import { displayHost } from '@/utils/format'
 import SessionPane from '@/components/SessionPane.vue'
+import { closeTabTerminalSessions } from '@/utils/sessionBridge'
 
 const router = useRouter()
 const tabsStore = useTabsStore()
@@ -20,6 +21,7 @@ function selectTab(key: string) {
 }
 
 function closeTab(key: string) {
+  closeTabTerminalSessions(key)
   tabsStore.close(key)
 }
 
@@ -31,7 +33,10 @@ async function closeAll() {
       confirmButtonText: '全部关闭',
       cancelButtonText: '取消',
     })
-    for (const tab of [...tabsStore.tabs]) tabsStore.close(tab.key)
+    for (const tab of [...tabsStore.tabs]) {
+      closeTabTerminalSessions(tab.key)
+      tabsStore.close(tab.key)
+    }
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(apiError(error))
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, Close, Collection, Connection, Cpu, Download, Key, Menu, Monitor, Setting, SwitchButton, UserFilled } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
@@ -7,6 +7,8 @@ import { useTabsStore } from '@/stores/tabs'
 import { adminApi, type VersionInfo } from '@/api/admin'
 import { ElMessage } from 'element-plus'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
+import CommandPalette from './CommandPalette.vue'
+import { closeTabTerminalSessions } from '@/utils/sessionBridge'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,6 +18,7 @@ const sidebarOpen = ref(false)
 const passwordOpen = ref(false)
 const versionInfo = ref<VersionInfo | null>(null)
 const backingUp = ref(false)
+const paletteOpen = ref(false)
 
 interface NavItem {
   path: string
@@ -55,6 +58,10 @@ function isActive(path: string) {
 }
 
 function logout() {
+  for (const tab of [...tabsStore.tabs]) {
+    closeTabTerminalSessions(tab.key)
+    tabsStore.close(tab.key)
+  }
   auth.logout()
   void router.replace('/login')
 }
@@ -87,13 +94,32 @@ async function downloadBackup() {
   }
 }
 
-onMounted(async () => {
-  if (!auth.isAdmin) return
-  try {
-    versionInfo.value = await adminApi.version()
-  } catch {
-    // Version metadata is optional in development builds.
+function openPalette() {
+  paletteOpen.value = true
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
+    event.preventDefault()
+    event.stopPropagation()
+    openPalette()
   }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown, true)
+  window.addEventListener('airconnector:open-palette', openPalette)
+  if (!auth.isAdmin) return
+  void adminApi.version().then((info) => {
+    versionInfo.value = info
+  }).catch(() => {
+    // Version metadata is optional in development builds.
+  })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown, true)
+  window.removeEventListener('airconnector:open-palette', openPalette)
 })
 </script>
 
@@ -206,6 +232,7 @@ onMounted(async () => {
     </main>
 
     <ChangePasswordDialog v-model="passwordOpen" />
+    <CommandPalette v-model="paletteOpen" />
   </div>
 </template>
 

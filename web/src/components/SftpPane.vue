@@ -20,6 +20,9 @@ import {
   Picture,
   Refresh,
   Right,
+  Search,
+  Star,
+  StarFilled,
   Tickets,
   Upload,
   UploadFilled,
@@ -32,7 +35,9 @@ import FileEditorModal from '@/components/FileEditorModal.vue'
 import TransferDrawer from '@/components/TransferDrawer.vue'
 import ChmodDialog from '@/components/ChmodDialog.vue'
 import CrossTransferDialog from '@/components/CrossTransferDialog.vue'
-import type { Host, SFTPEntry } from '@/types'
+import FilePreviewDialog from '@/components/FilePreviewDialog.vue'
+import LogTailDialog from '@/components/LogTailDialog.vue'
+import type { Host, RemoteSearchResult, SFTPBookmark, SFTPEntry } from '@/types'
 
 const props = defineProps<{
   host: Host
@@ -77,6 +82,20 @@ const chmodOpen = ref(false)
 const chmodEntry = ref<SFTPEntry | null>(null)
 const crossOpen = ref(false)
 const crossEntry = ref<SFTPEntry | null>(null)
+const editorLine = ref(0)
+const bookmarks = ref<SFTPBookmark[]>([])
+const bookmarkPopover = ref(false)
+const searchOpen = ref(false)
+const searchQuery = ref('')
+const searchMode = ref<'filename' | 'content'>('filename')
+const searchLoading = ref(false)
+const searchResults = ref<RemoteSearchResult[]>([])
+const searchError = ref('')
+const searchDrawerOpen = ref(false)
+const previewOpen = ref(false)
+const previewEntry = ref<SFTPEntry | null>(null)
+const tailOpen = ref(false)
+const tailEntry = ref<SFTPEntry | null>(null)
 const contextMenu = ref({
   visible: false,
   x: 0,
@@ -105,6 +124,7 @@ const activeTransfers = computed(
 )
 const totalTransfers = computed(() => transfer.tasksForHost(props.host.id).length)
 const canGoUp = computed(() => Boolean(currentPath.value) && currentPath.value !== '/')
+const currentBookmark = computed(() => bookmarks.value.find((bookmark) => bookmark.path === currentPath.value) || null)
 
 const tableSort = computed(() => {
   return sortOrder.value === 'asc' ? ('ascending' as const) : ('descending' as const)
@@ -113,8 +133,9 @@ const tableSort = computed(() => {
 watch(
   () => props.visible,
   (visible) => {
-    if (visible && !loaded.value) {
-      void load('')
+    if (visible) {
+      void loadBookmarks()
+      if (!loaded.value) void load('')
     }
   },
   { immediate: true },
@@ -131,7 +152,13 @@ watch(
     loaded.value = false
     entries.value = []
     currentPath.value = ''
-    if (props.visible) void load('')
+    bookmarks.value = []
+    searchResults.value = []
+    searchDrawerOpen.value = false
+    if (props.visible) {
+      void loadBookmarks()
+      void load('')
+    }
   },
 )
 
@@ -240,13 +267,14 @@ function joinRemote(base: string, name: string): string {
   return `${base.replace(/\/+$/, '')}/${name.replace(/^\/+/, '')}`
 }
 
-function openEditor(entry: SFTPEntry) {
+function openEditor(entry: SFTPEntry, line = 0) {
   if (entry.is_dir) return
   if (entry.size > 5 * 1024 * 1024) {
     ElMessage.warning('文件超过 5 MB，无法在线编辑，请下载后修改。')
     return
   }
   editingEntry.value = entry
+  editorLine.value = line
   editorOpen.value = true
 }
 
@@ -355,6 +383,8 @@ function handleMore(command: string, entry: SFTPEntry) {
   if (command === 'cross-transfer') openCrossTransfer(entry)
   if (command === 'terminal') emit('open-terminal', currentPath.value)
   if (command === 'archive-selected') void archiveSelected()
+  if (command === 'preview') openPreview(entry)
+  if (command === 'tail') openTail(entry)
 }
 
 function onSelectionChange(rows: SFTPEntry[]) {
@@ -426,7 +456,7 @@ function onBlankContextMenu(event: MouseEvent) {
 
 function openContextMenu(event: MouseEvent, targetPath: string, entry: SFTPEntry | null) {
   const width = 214
-  const height = entry ? 142 : 44
+  const height = entry ? 214 : 44
   contextMenu.value = {
     visible: true,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
@@ -464,6 +494,137 @@ function openContextTransfer() {
   if (entry) openCrossTransfer(entry)
 }
 
+function openContextPreview() {
+  const entry = contextMenu.value.entry
+  closeContextMenu()
+  if (entry) openPreview(entry)
+}
+
+function openContextTail() {
+  const entry = contextMenu.value.entry
+  closeContextMenu()
+  if (entry) openTail(entry)
+}
+
+
+async function loadBookmarks() {
+  try {
+    bookmarks.value = await sftpApi.bookmarks(props.host.id)
+  } catch {
+    bookmarks.value = []
+  }
+}
+
+async function toggleBookmark() {
+  if (!currentPath.value) return
+  const existing = currentBookmark.value
+  try {
+    if (existing) {
+      await sftpApi.deleteBookmark(props.host.id, existing.id)
+      ElMessage.success('已取消收藏当前目录')
+    } else {
+      const name = currentPath.value.split('/').filter(Boolean).pop() || '根目录'
+      await sftpApi.createBookmark(props.host.id, name, currentPath.value)
+      ElMessage.success('已收藏当前目录')
+    }
+    await loadBookmarks()
+  } catch (error) {
+    ElMessage.error(apiError(error))
+  }
+}
+
+async function removeBookmark(bookmark: SFTPBookmark) {
+  try {
+    await sftpApi.deleteBookmark(props.host.id, bookmark.id)
+    ElMessage.success('书签已删除')
+    await loadBookmarks()
+  } catch (error) {
+    ElMessage.error(apiError(error))
+  }
+}
+
+function openBookmark(bookmark: SFTPBookmark) {
+  bookmarkPopover.value = false
+  navigate(bookmark.path)
+}
+
+function toggleSearchPanel() {
+  searchOpen.value = !searchOpen.value
+  if (!searchOpen.value) {
+    searchDrawerOpen.value = false
+  }
+}
+
+async function runRemoteSearch() {
+  const query = searchQuery.value.trim()
+  if (!query) {
+    ElMessage.warning('请输入检索关键词')
+    return
+  }
+  searchLoading.value = true
+  searchError.value = ''
+  try {
+    searchResults.value = await sftpApi.search(props.host.id, {
+      base_dir: currentPath.value || '/',
+      query,
+      mode: searchMode.value,
+      max_results: 100,
+    })
+    searchDrawerOpen.value = true
+  } catch (error) {
+    searchError.value = apiError(error)
+    searchResults.value = []
+    searchDrawerOpen.value = true
+  } finally {
+    searchLoading.value = false
+  }
+}
+
+function parentDirectory(target: string): string {
+  const parent = target.slice(0, target.lastIndexOf('/'))
+  return parent || '/'
+}
+
+function locateSearchResult(result: RemoteSearchResult) {
+  searchDrawerOpen.value = false
+  navigate(parentDirectory(result.path))
+}
+
+function openSearchResult(result: RemoteSearchResult) {
+  if (result.is_dir) {
+    searchDrawerOpen.value = false
+    navigate(result.path)
+    return
+  }
+  const entry: SFTPEntry = {
+    name: result.path.split('/').filter(Boolean).pop() || result.path,
+    path: result.path,
+    size: 0,
+    mode: '',
+    mod_time: '',
+    is_dir: false,
+    is_symlink: false,
+  }
+  openEditor(entry, result.line)
+}
+
+function isPreviewable(entry: SFTPEntry) {
+  if (entry.is_dir) return false
+  const extension = entry.name.toLowerCase().split('.').pop() || ''
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'md', 'markdown'].includes(extension)
+}
+
+function openPreview(entry: SFTPEntry) {
+  if (!isPreviewable(entry)) return
+  previewEntry.value = entry
+  previewOpen.value = true
+}
+
+function openTail(entry: SFTPEntry) {
+  if (entry.is_dir) return
+  tailEntry.value = entry
+  tailOpen.value = true
+}
 
 function enqueueUploads(items: UploadItem[]) {
   if (!items.length) {
@@ -608,6 +769,7 @@ function refresh() {
 }
 
 function onEditorSaved() {
+  editorLine.value = 0
   void load(currentPath.value, true)
 }
 
@@ -662,6 +824,61 @@ onBeforeUnmount(() => {
           <el-button size="small" @click="editingPath = false; pathInput = currentPath">取消</el-button>
         </div>
 
+        <button
+          type="button"
+          class="path-tool bookmark-star"
+          :class="{ favorited: currentBookmark }"
+          :title="currentBookmark ? '取消收藏当前目录' : '收藏当前目录'"
+          @click="toggleBookmark"
+        >
+          <el-icon><StarFilled v-if="currentBookmark" /><Star v-else /></el-icon>
+        </button>
+        <el-popover
+          v-model:visible="bookmarkPopover"
+          placement="bottom-end"
+          :width="300"
+          trigger="click"
+          popper-class="sftp-bookmark-popper"
+        >
+          <template #reference>
+            <button type="button" class="path-tool" title="目录书签">
+              <el-icon><Tickets /></el-icon>
+            </button>
+          </template>
+          <div class="bookmark-panel">
+            <div class="bookmark-head">
+              <div><strong>常用目录</strong><small>{{ bookmarks.length }} 个书签</small></div>
+              <span>{{ host.name }}</span>
+            </div>
+            <div v-if="!bookmarks.length" class="bookmark-empty">收藏当前目录后可一键直达。</div>
+            <button
+              v-for="bookmark in bookmarks"
+              :key="bookmark.id"
+              type="button"
+              class="bookmark-row"
+              @click="openBookmark(bookmark)"
+            >
+              <el-icon><FolderOpened /></el-icon>
+              <span>
+                <strong>{{ bookmark.name }}</strong>
+                <code>{{ bookmark.path }}</code>
+              </span>
+              <i class="bookmark-remove" title="删除书签" @click.stop="removeBookmark(bookmark)">
+                <el-icon><Close /></el-icon>
+              </i>
+            </button>
+          </div>
+        </el-popover>
+        <button
+          type="button"
+          class="path-tool"
+          :class="{ 'search-active': searchOpen }"
+          title="远端检索"
+          @click="toggleSearchPanel"
+        >
+          <el-icon><Search /></el-icon>
+        </button>
+
         <span class="path-meta mono">{{ entries.length }} items</span>
       </div>
 
@@ -692,6 +909,25 @@ onBeforeUnmount(() => {
             上传文件夹
           </el-button>
         </div>
+      </div>
+
+      <div v-if="searchOpen" class="sftp-search-row">
+        <span class="search-scope-label">在 <code>{{ currentPath || '/' }}</code> 下检索</span>
+        <el-input
+          v-model="searchQuery"
+          size="small"
+          class="remote-search-input"
+          placeholder="输入关键词"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="runRemoteSearch"
+        />
+        <div class="search-mode-switch">
+          <button type="button" :class="{ active: searchMode === 'filename' }" @click="searchMode = 'filename'">按文件名</button>
+          <button type="button" :class="{ active: searchMode === 'content' }" @click="searchMode = 'content'">按内容</button>
+        </div>
+        <el-button size="small" type="primary" :loading="searchLoading" :icon="Search" @click="runRemoteSearch">检索</el-button>
+        <button type="button" class="search-close" @click="searchOpen = false">×</button>
       </div>
     </header>
 
@@ -767,6 +1003,12 @@ onBeforeUnmount(() => {
                     </el-dropdown-item>
                     <el-dropdown-item command="cross-transfer">
                       <el-icon><Right /></el-icon>跨服直传
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="isPreviewable(row)" command="preview">
+                      <el-icon><Picture /></el-icon>预览
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="!row.is_dir" command="tail">
+                      <el-icon><Document /></el-icon>实时追踪 (tail -f)
                     </el-dropdown-item>
                     <el-dropdown-item v-if="!row.is_dir" command="native-download" divided>
                       <el-icon><Download /></el-icon>浏览器原生下载
@@ -845,6 +1087,14 @@ onBeforeUnmount(() => {
               <el-icon><Box /></el-icon>
               <span>在线解压</span>
             </button>
+            <button v-if="!contextMenu.entry.is_dir && isPreviewable(contextMenu.entry)" type="button" @click="openContextPreview">
+              <el-icon><Picture /></el-icon>
+              <span>预览</span>
+            </button>
+            <button v-if="!contextMenu.entry.is_dir" type="button" @click="openContextTail">
+              <el-icon><Document /></el-icon>
+              <span>实时追踪 (tail -f)</span>
+            </button>
             <button type="button" @click="openContextChmod">
               <el-icon><Lock /></el-icon>
               <span>修改权限</span>
@@ -866,6 +1116,51 @@ onBeforeUnmount(() => {
       :current-path="currentPath"
       @started="onCrossTransferStarted"
     />
+    <FilePreviewDialog v-model="previewOpen" :host-id="host.id" :entry="previewEntry" />
+    <LogTailDialog v-model="tailOpen" :host-id="host.id" :entry="tailEntry" />
+
+    <el-drawer
+      v-model="searchDrawerOpen"
+      direction="rtl"
+      size="540px"
+      append-to-body
+      :with-header="false"
+      class="sftp-search-drawer"
+    >
+      <div class="remote-search-drawer">
+        <header class="search-drawer-head">
+          <div>
+            <span>REMOTE SEARCH</span>
+            <h3>{{ searchMode === 'filename' ? '按文件名检索' : '按内容检索' }}</h3>
+            <p><code>{{ searchQuery }}</code> · {{ searchResults.length }} 条结果</p>
+          </div>
+          <button type="button" class="search-drawer-close" @click="searchDrawerOpen = false">×</button>
+        </header>
+        <div v-if="searchError" class="search-drawer-error">{{ searchError }}</div>
+        <div v-else-if="!searchResults.length" class="search-drawer-empty">没有匹配结果，可尝试更短的关键词。</div>
+        <div v-else class="remote-result-list">
+          <article v-for="result in searchResults" :key="`${result.path}:${result.line}`" class="remote-result">
+            <button type="button" class="result-main" @click="openSearchResult(result)">
+              <span class="result-icon" :class="{ dir: result.is_dir }">
+                <el-icon><FolderOpened v-if="result.is_dir" /><Document v-else /></el-icon>
+              </span>
+              <span class="result-copy">
+                <code>{{ result.path }}</code>
+                <small v-if="result.line">第 {{ result.line }} 行</small>
+                <p v-if="result.preview">{{ result.preview }}</p>
+              </span>
+            </button>
+            <div class="result-actions">
+              <el-button v-if="result.is_dir" size="small" @click="openSearchResult(result)">打开目录</el-button>
+              <template v-else>
+                <el-button size="small" @click="locateSearchResult(result)">定位目录</el-button>
+                <el-button size="small" type="primary" @click="openSearchResult(result)">在线编辑</el-button>
+              </template>
+            </div>
+          </article>
+        </div>
+      </div>
+    </el-drawer>
 
     <Transition name="drop">
       <div v-if="dragActive" class="drop-overlay">
@@ -892,6 +1187,7 @@ onBeforeUnmount(() => {
       v-model="editorOpen"
       :host-id="host.id"
       :entry="editingEntry"
+      :line="editorLine"
       @saved="onEditorSaved"
     />
   </section>
@@ -1559,6 +1855,336 @@ onBeforeUnmount(() => {
   height: 1px;
   margin: 4px 5px;
   background: #edf2f5;
+}
+
+
+.bookmark-star.favorited {
+  color: #c79a3d;
+}
+
+.path-tool.search-active {
+  background: #edf8f5;
+  border-color: #d3ebe5;
+  color: #1a8d77;
+}
+
+.sftp-search-row {
+  min-height: 42px;
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid #f0f4f6;
+  background: #fbfdfd;
+}
+
+.search-scope-label {
+  flex: 0 0 auto;
+  color: #94a4b1;
+  font-size: 8.5px;
+}
+
+.search-scope-label code {
+  color: #5e7c8d;
+  font-family: var(--font-mono);
+  font-size: 8px;
+}
+
+.remote-search-input {
+  width: 230px;
+}
+
+.search-mode-switch {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid #e3ebf0;
+  border-radius: 5px;
+  background: #f7fafb;
+}
+
+.search-mode-switch button {
+  height: 23px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8a9aa7;
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.search-mode-switch button.active {
+  background: #fff;
+  color: #257f71;
+  box-shadow: 0 1px 3px rgba(20, 45, 65, .08);
+}
+
+.search-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #a4b2bd;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.search-close:hover {
+  background: #f2e7e8;
+  color: #b5555d;
+}
+
+.bookmark-panel {
+  margin: -2px;
+}
+
+.bookmark-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 7px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid #eef2f5;
+}
+
+.bookmark-head strong {
+  display: block;
+  color: #3f5668;
+  font-size: 10px;
+}
+
+.bookmark-head small {
+  display: block;
+  margin-top: 2px;
+  color: #a2afba;
+  font-size: 7.5px;
+}
+
+.bookmark-head > span {
+  color: #a2afba;
+  font-size: 8px;
+}
+
+.bookmark-empty {
+  padding: 22px 8px;
+  color: #a4b1bb;
+  font-size: 9px;
+  text-align: center;
+}
+
+.bookmark-row {
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7d919e;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bookmark-row:hover {
+  background: #f3faf8;
+}
+
+.bookmark-row > .el-icon {
+  color: #4e9d8e;
+  font-size: 13px;
+}
+
+.bookmark-row > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bookmark-row strong {
+  color: #526a7b;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.bookmark-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #9aa9b4;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+}
+
+.bookmark-remove {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #bdc7cf;
+  font-style: normal;
+}
+
+.bookmark-remove:hover {
+  background: #fbecec;
+  color: #c45e65;
+}
+
+.remote-search-drawer {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  background: #fff;
+}
+
+.search-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid #eaf0f4;
+}
+
+.search-drawer-head > div > span {
+  color: #91a29e;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  letter-spacing: .1em;
+}
+
+.search-drawer-head h3 {
+  margin: 5px 0 3px;
+  color: #2f4a5c;
+  font-size: 16px;
+}
+
+.search-drawer-head p {
+  margin: 0;
+  color: #8ea0ae;
+  font-size: 8.5px;
+}
+
+.search-drawer-head code {
+  color: #368c7c;
+  font-family: var(--font-mono);
+}
+
+.search-drawer-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: #f4f8f9;
+  color: #99aab5;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.search-drawer-error {
+  margin-top: 15px;
+  padding: 11px;
+  border-radius: 7px;
+  background: #fdf2f2;
+  color: #b7585f;
+  font-size: 9px;
+}
+
+.search-drawer-empty {
+  padding: 50px 10px;
+  color: #a0afb9;
+  font-size: 10px;
+  text-align: center;
+}
+
+.remote-result-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 7px;
+}
+
+.remote-result {
+  padding: 9px 5px;
+  border-bottom: 1px solid #f0f4f6;
+}
+
+.result-main {
+  width: 100%;
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.result-icon {
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: #f0f5f9;
+  color: #6e8ea8;
+  font-size: 12px;
+}
+
+.result-icon.dir {
+  background: #eef8f5;
+  color: #349b89;
+}
+
+.result-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.result-copy code {
+  color: #456174;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  word-break: break-all;
+}
+
+.result-copy small {
+  color: #b18e53;
+  font-size: 7.5px;
+}
+
+.result-copy p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: #8b9ba8;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.result-actions :deep(.el-button) {
+  font-size: 8px;
 }
 
 @media (max-width: 850px) {

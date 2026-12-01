@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   Collection,
   Files,
@@ -19,6 +19,7 @@ import TerminalPane from './TerminalPane.vue'
 import SftpPane from './SftpPane.vue'
 import TerminalAppearanceDialog from './TerminalAppearanceDialog.vue'
 import type { Host, OSInfo } from '@/types'
+import { closeTerminalSession, registerCommandExecutor } from '@/utils/sessionBridge'
 
 type PaneID = 'a' | 'b'
 type LayoutMode = 'single' | 'horizontal' | 'vertical'
@@ -67,6 +68,7 @@ const panes = reactive<Record<PaneID, PaneState>>({
   a: initialPane('a', props.tab.host),
   b: initialPane('b', secondaryHost),
 })
+let unregisterCommandExecutor: (() => void) | null = null
 
 const isSplit = computed(() => layout.value !== 'single')
 const activePane = computed(() => panes[focusedPane.value])
@@ -135,6 +137,12 @@ watch(layout, () => {
 
 onMounted(() => {
   void loadHosts()
+  unregisterCommandExecutor = registerCommandExecutor(props.tab.key, executeCommand)
+})
+
+onBeforeUnmount(() => {
+  unregisterCommandExecutor?.()
+  unregisterCommandExecutor = null
 })
 
 async function loadHosts() {
@@ -176,6 +184,7 @@ async function setMode(next: 'terminal' | 'sftp') {
 }
 
 function setLayout(next: LayoutMode) {
+  if (next === 'single' && isSplit.value) closeTerminalSession(`${props.tab.key}:b`)
   layout.value = next
   if (next !== 'single') focusedPane.value = 'a'
 }
@@ -210,6 +219,8 @@ function handleOSInfo(id: PaneID, info: OSInfo) {
 function selectPaneHost(id: PaneID, hostId: number) {
   const host = hostOptions.value.find((item) => item.id === hostId)
   if (!host || panes[id].host.id === host.id) return
+  closeTerminalSession(`${props.tab.key}:${id}`)
+  if (id === 'a') tabsStore.setSession(props.tab.key, '')
   panes[id].host = host
   panes[id].status = 'connecting'
   panes[id].osName = host.os_name || ''
@@ -391,9 +402,12 @@ function openTerminalAt(path: string) {
               :host="panes.a.host"
               :visible="terminalVisible"
               :broadcast="broadcast && isSplit"
+              :session-key="`${tab.key}:a`"
+              :session-id="tab.sessionId"
               @os-info="handleOSInfo('a', $event)"
               @status="handleStatus('a', $event)"
               @data="broadcastInput"
+              @session="tabsStore.setSession(tab.key, $event)"
               @focus="setFocusedPane('a')"
             />
           </div>
@@ -430,6 +444,7 @@ function openTerminalAt(path: string) {
               :host="panes.b.host"
               :visible="terminalVisible"
               :broadcast="broadcast"
+              :session-key="`${tab.key}:b`"
               @os-info="handleOSInfo('b', $event)"
               @status="handleStatus('b', $event)"
               @data="broadcastInput"
