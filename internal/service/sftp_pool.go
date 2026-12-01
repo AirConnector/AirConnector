@@ -227,16 +227,22 @@ func (p *SFTPPool) reap() {
 			for key, entry := range p.entries {
 				entry.mu.Lock()
 				idle := entry.active == 0 && now.Sub(entry.lastUsed) >= p.idle
+				var client *sftp.Client
+				var sshClient *ssh.Client
 				if idle {
 					delete(p.entries, key)
+					client = entry.client
+					sshClient = entry.ssh
+					entry.client = nil
+					entry.ssh = nil
 				}
 				entry.mu.Unlock()
 				if idle {
-					if entry.client != nil {
-						_ = entry.client.Close()
+					if client != nil {
+						_ = client.Close()
 					}
-					if entry.ssh != nil {
-						_ = entry.ssh.Close()
+					if sshClient != nil {
+						_ = sshClient.Close()
 					}
 				}
 			}

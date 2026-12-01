@@ -17,3 +17,7 @@
 web/node_modules/
 web/dist/
 .DS_Store
+
+# Playwright artifacts
+web/test-results/
+web/playwright-report/

@@ -8,7 +8,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
 
-.PHONY: deps web build test vet clean dev docker-build
+.PHONY: deps web build test test-unit test-e2e vet clean dev docker-build
 
 deps:
 	cd web && $(NPM) ci
@@ -19,9 +19,15 @@ web:
 build: web
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) .
 
-test:
-	$(GO) test ./...
+test: test-unit
 	cd web && $(NPM) run typecheck
+
+test-unit:
+	CGO_ENABLED=1 $(GO) test -race ./...
+	cd web && $(NPM) test
+
+test-e2e:
+	cd web && $(NPM) exec -- playwright test --config=playwright.config.ts
 
 vet:
 	$(GO) vet ./...

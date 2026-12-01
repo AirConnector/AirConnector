@@ -367,6 +367,17 @@ func (h *HostHandler) TrustHostKey(c *gin.Context) {
 	if !ok {
 		return
 	}
+	user := currentUser(c)
+	// Check ownership before validating the request body so foreign hosts are
+	// indistinguishable from missing hosts (no IDOR oracle).
+	if _, err := h.SSH.LoadHost(user.ID, id); err != nil {
+		if isNoRows(err) {
+			writeError(c, http.StatusNotFound, "主机不存在")
+			return
+		}
+		writeInternalError(c, err)
+		return
+	}
 	var req trustHostKeyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		writeError(c, http.StatusBadRequest, "请求格式不正确")
@@ -377,7 +388,6 @@ func (h *HostHandler) TrustHostKey(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "指纹格式必须为 SHA256:<base64>")
 		return
 	}
-	user := currentUser(c)
 	result, err := h.DB.Exec(`
 		UPDATE hosts SET host_key_fingerprint = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`, fingerprint, id, user.ID)

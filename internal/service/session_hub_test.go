@@ -128,3 +128,18 @@ func TestMultiplexerCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestOffsetRingBufferEmptyWriteIsRaceFree(t *testing.T) {
+	buffer := NewOffsetRingBuffer(64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 10_000; i++ {
+			buffer.Write([]byte("payload"))
+		}
+	}()
+	for i := 0; i < 10_000; i++ {
+		buffer.Write(nil)
+	}
+	<-done
+}

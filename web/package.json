@@ -7,7 +7,9 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vue-tsc --noEmit && vite build",
     "typecheck": "vue-tsc --noEmit",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "vitest run",
+    "test:unit": "vitest run"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -38,11 +40,13 @@
     "vue-router": "^4.6.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.10.1",
     "@vitejs/plugin-vue": "^6.0.11",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.3.14"
   }
 }

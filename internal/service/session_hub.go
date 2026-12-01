@@ -71,11 +71,11 @@ func NewOffsetRingBuffer(capacity int) *OffsetRingBuffer {
 }
 
 func (r *OffsetRingBuffer) Write(payload []byte) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(payload) == 0 {
 		return r.currentOffset
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if len(payload) >= r.capacity {
 		copy(r.data, payload[len(payload)-r.capacity:])
 		r.start = 0

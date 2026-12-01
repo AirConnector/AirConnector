@@ -64,6 +64,7 @@ const searchResults = ref('')
 const metrics = ref<TerminalMetrics | null>(null)
 const metricsEnabled = ref(localStorage.getItem('airconnector.metrics.enabled') !== '0')
 const pageVisible = ref(!document.hidden)
+const networkOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
 const currentSessionId = ref(props.sessionId || '')
 const mismatchOpen = ref(false)
 const mismatchExpected = ref('')
@@ -261,6 +262,20 @@ function flushInputOnOpen() {
 }
 
 function sendInput(data: string) {
+  // navigator.onLine can go false while the existing WebSocket remains OPEN;
+  // Chromium may buffer writes and deliver them after the network returns.
+  // Apply the same grace/guard policy even when the socket has not closed yet.
+  if (networkOffline.value) {
+    if (!everConnected.value) {
+      if (pendingInput.length + data.length <= 64 * 1024) pendingInput += data
+      return
+    }
+    if (inputWindowActive && !inputPaused.value) {
+      if (offlineInput.length + data.length <= 4096) offlineInput += data
+      return
+    }
+    if (inputPaused.value) return
+  }
   if (socket?.readyState === WebSocket.OPEN && wsState.value === 'connected' && sshState.value === 'connected') {
     socket.send(encoder.encode(data))
     return
@@ -836,7 +851,18 @@ function onVisibilityChange() {
   else if (wsState.value === 'reconnecting') triggerImmediateReconnect()
 }
 
+function onOffline() {
+  networkOffline.value = true
+  if (manualClose || exitReceived.value || mismatchOpen.value) return
+  if (everConnected.value) beginInputGuard()
+  if (wsState.value === 'connected') {
+    wsState.value = 'reconnecting'
+    statusMessage.value = '网络中断，正在等待网络恢复…'
+  }
+}
+
 function onOnline() {
+  networkOffline.value = false
   triggerImmediateReconnect()
 }
 
@@ -870,6 +896,7 @@ onMounted(() => {
   void document.fonts?.ready.then(() => scheduleFit())
   window.addEventListener('focus', scheduleFit)
   window.addEventListener('online', onOnline)
+  window.addEventListener('offline', onOffline)
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
@@ -883,6 +910,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(fitFrame)
   window.removeEventListener('focus', scheduleFit)
   window.removeEventListener('online', onOnline)
+  window.removeEventListener('offline', onOffline)
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   unregisterCloser?.()
