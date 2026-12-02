@@ -5,7 +5,7 @@
 AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理工具。浏览器直接连接 AirConnector，AirConnector 再以 SSH/SFTP 直连目标 Linux 主机，不依赖任何外部中间件。
 
 - **后端**：Go 1.22+ · Gin · coder/websocket · x/crypto/ssh · pkg/sftp · modernc.org/sqlite
-- **前端**：Vue 3 · TypeScript · Vite · Element Plus · xterm.js · CodeMirror 6 · markdown-it · DOMPurify
+- **前端**：Vue 3 · TypeScript · Vite · Naive UI · lucide-vue-next · xterm.js · CodeMirror 6 · markdown-it · DOMPurify
 - **存储**：单机 SQLite（WAL 模式），敏感凭据使用 AES-256-GCM 加密
 - **交付**：前端构建产物通过 `embed.FS` 内嵌，最终产物是单个可执行文件
 
@@ -243,7 +243,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 
 ### 界面与交互
 
-- [x] `UI-01` Vue 3 + TypeScript + Element Plus 后台管理界面
+- [x] `UI-01` Vue 3 + TypeScript + Naive UI 高密度开发者工作台（默认暗色，Logo 色板 Design Tokens，52px 图标导航轨，全组件 size=small）
 - [x] `UI-02` 独立登录页，展示产品视觉、登录错误与防爆破倒计时
 - [x] `UI-03` 主机资产统计卡片、主机表格、分组过滤、连接/测试/编辑/删除操作
 - [x] `UI-04` 指令库个人/共享切换、适配系统 Tag、关键词搜索与编辑弹窗

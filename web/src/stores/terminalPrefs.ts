@@ -7,6 +7,7 @@ const STORAGE_KEY = 'airconnector.terminal.prefs'
 interface StoredPrefs {
   fontSize: number
   theme: TerminalThemeName
+  darkMode?: boolean
 }
 
 function loadPrefs(): StoredPrefs {
@@ -18,9 +19,10 @@ function loadPrefs(): StoredPrefs {
       theme: ['default-dark', 'one-dark', 'solarized-dark', 'dracula'].includes(String(parsed.theme))
         ? (parsed.theme as TerminalThemeName)
         : 'default-dark',
+      darkMode: parsed.darkMode !== false,
     }
   } catch {
-    return { fontSize: 13, theme: 'default-dark' }
+    return { fontSize: 13, theme: 'default-dark', darkMode: true }
   }
 }
 
@@ -28,14 +30,15 @@ export const useTerminalPrefsStore = defineStore('terminalPrefs', () => {
   const saved = loadPrefs()
   const fontSize = ref(saved.fontSize)
   const themeName = ref<TerminalThemeName>(saved.theme)
+  const darkMode = ref(saved.darkMode !== false)
   const theme = computed(() => getTerminalTheme(themeName.value))
 
   watch(
-    [fontSize, themeName],
+    [fontSize, themeName, darkMode],
     () => {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ fontSize: fontSize.value, theme: themeName.value }),
+        JSON.stringify({ fontSize: fontSize.value, theme: themeName.value, darkMode: darkMode.value }),
       )
     },
     { deep: true },
@@ -45,5 +48,9 @@ export const useTerminalPrefsStore = defineStore('terminalPrefs', () => {
     fontSize.value = Math.min(22, Math.max(12, Math.round(value)))
   }
 
-  return { fontSize, themeName, theme, setFontSize }
+  function setDarkMode(value: boolean) {
+    darkMode.value = value
+  }
+
+  return { fontSize, themeName, theme, darkMode, setFontSize, setDarkMode }
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Delete, RefreshRight, Search } from '@element-plus/icons-vue'
+import { NButton, NDrawer, NDrawerContent, NIcon, NInput, NSwitch } from 'naive-ui'
+import { Search, Trash2, X } from 'lucide-vue-next'
 import { fetchAccessTicket, sftpTailURL } from '@/api/client'
 import type { SFTPEntry } from '@/types'
 
@@ -83,7 +84,6 @@ function onScroll() {
 }
 
 function resumeScroll() {
-  autoScroll.value = !autoScroll.value
   if (autoScroll.value) scrollToBottom()
 }
 
@@ -195,15 +195,8 @@ onBeforeUnmount(disconnect)
 </script>
 
 <template>
-  <el-drawer
-    :model-value="modelValue"
-    direction="rtl"
-    size="760px"
-    append-to-body
-    :with-header="false"
-    class="log-tail-drawer"
-    @update:model-value="emit('update:modelValue', $event)"
-  >
+  <NDrawer :show="modelValue" placement="right" width="70%" class="log-tail-drawer" @update:show="emit('update:modelValue', $event)">
+    <NDrawerContent :native-scrollbar="false" body-content-style="padding: 0; height: 100%;">
     <div class="tail-shell">
       <header class="tail-head">
         <div class="tail-title">
@@ -213,22 +206,18 @@ onBeforeUnmount(disconnect)
             <code>{{ entry?.path }}</code>
           </div>
         </div>
-        <button type="button" class="tail-close" @click="close">关闭</button>
+        <NButton size="small" class="tail-close" @click="close"><template #icon><NIcon><X /></NIcon></template>关闭</NButton>
       </header>
 
       <div class="tail-toolbar">
-        <div class="keyword-box">
-          <el-icon><Search /></el-icon>
-          <input v-model="keyword" type="text" placeholder="高亮关键词，如 ERROR / WARN" />
-        </div>
-        <button type="button" class="tail-action" :class="{ active: !autoScroll }" @click="resumeScroll">
-          <el-icon><RefreshRight /></el-icon>
-          {{ autoScroll ? '暂停滚动' : '继续滚动' }}
-        </button>
-        <button type="button" class="tail-action" @click="clearView">
-          <el-icon><Delete /></el-icon>
-          清屏
-        </button>
+        <NInput v-model:value="keyword" size="small" class="keyword-box" placeholder="高亮关键词，如 ERROR / WARN">
+          <template #prefix><NIcon><Search /></NIcon></template>
+        </NInput>
+        <NSwitch v-model:value="autoScroll" size="small" @update:value="resumeScroll">
+          <template #checked>自动滚动</template>
+          <template #unchecked>继续滚动</template>
+        </NSwitch>
+        <NButton size="small" class="tail-action" @click="clearView"><template #icon><NIcon><Trash2 /></NIcon></template>清屏</NButton>
       </div>
 
       <div v-if="errorMessage" class="tail-error">{{ errorMessage }}</div>
@@ -243,7 +232,8 @@ onBeforeUnmount(disconnect)
         <span class="mono">tail -F · 关闭即终止远端进程</span>
       </footer>
     </div>
-  </el-drawer>
+    </NDrawerContent>
+  </NDrawer>
 </template>
 
 <style scoped>
@@ -251,7 +241,7 @@ onBeforeUnmount(disconnect)
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #0a1725;
+  background: var(--ac-editor-bg);
 }
 
 .tail-head {
@@ -262,8 +252,8 @@ onBeforeUnmount(disconnect)
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid #173044;
-  background: #0d1d2c;
+  border-bottom: 1px solid var(--ac-border);
+  background: var(--ac-panel);
 }
 
 .tail-title {
@@ -277,7 +267,7 @@ onBeforeUnmount(disconnect)
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: #48b9a5;
+  color: var(--ac-success);
   font-family: var(--font-mono);
   font-size: 7px;
   letter-spacing: 0.1em;
@@ -287,21 +277,20 @@ onBeforeUnmount(disconnect)
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #3bcfb0;
-  box-shadow: 0 0 0 3px rgba(59, 207, 176, 0.1);
+  background: var(--ac-success);
 }
 
 .tail-live.connecting i {
-  background: #d9a74d;
+  background: var(--ac-warning);
   animation: pulse 1s infinite;
 }
 
 .tail-live.closed i {
-  background: #728696;
+  background: var(--ac-text-muted);
 }
 
 .tail-live.error i {
-  background: #e2747a;
+  background: var(--ac-error);
 }
 
 @keyframes pulse { 50% { opacity: .3; } }
@@ -314,7 +303,7 @@ onBeforeUnmount(disconnect)
 }
 
 .tail-title strong {
-  color: #dcebf2;
+  color: var(--ac-text);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -324,7 +313,7 @@ onBeforeUnmount(disconnect)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #607e91;
+  color: var(--ac-text-muted);
   font-family: var(--font-mono);
   font-size: 8px;
 }
@@ -332,17 +321,17 @@ onBeforeUnmount(disconnect)
 .tail-close {
   height: 27px;
   padding: 0 10px;
-  border: 1px solid #294457;
+  border: 1px solid var(--ac-border);
   border-radius: 5px;
-  background: #102739;
-  color: #8da7b7;
+  background: var(--ac-panel-raised);
+  color: var(--ac-text-secondary);
   font-size: 9px;
   cursor: pointer;
 }
 
 .tail-close:hover {
-  color: #d1e3ec;
-  border-color: #3d6577;
+  color: var(--ac-text);
+  border-color: var(--ac-border);
 }
 
 .tail-toolbar {
@@ -352,8 +341,8 @@ onBeforeUnmount(disconnect)
   display: flex;
   align-items: center;
   gap: 7px;
-  border-bottom: 1px solid #13283a;
-  background: #0b1a28;
+  border-bottom: 1px solid var(--ac-border-soft);
+  background: var(--ac-panel);
 }
 
 .keyword-box {
@@ -363,26 +352,13 @@ onBeforeUnmount(disconnect)
   align-items: center;
   gap: 6px;
   padding: 0 9px;
-  border: 1px solid #1c3548;
+  border: 1px solid var(--ac-border);
   border-radius: 6px;
-  background: #0e2232;
-  color: #55798a;
+  background: var(--ac-panel-inset);
+  color: var(--ac-text-muted);
 }
 
-.keyword-box input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: #c0d8e2;
-  font-family: var(--font-mono);
-  font-size: 9px;
-}
 
-.keyword-box input::placeholder {
-  color: #496b7c;
-}
 
 .tail-action {
   height: 29px;
@@ -390,23 +366,23 @@ onBeforeUnmount(disconnect)
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid #1e3a4c;
+  border: 1px solid var(--ac-border);
   border-radius: 5px;
-  background: #0e2232;
-  color: #7798a9;
+  background: var(--ac-panel-inset);
+  color: var(--ac-text-secondary);
   font-size: 8.5px;
   cursor: pointer;
 }
 
 .tail-action.active {
-  border-color: #5d4a2a;
-  color: #d5ad66;
+  border-color: var(--ac-warning);
+  color: var(--ac-warning);
 }
 
 .tail-error {
   padding: 7px 14px;
-  background: #2a191d;
-  color: #dd9298;
+  background: var(--ac-panel-raised);
+  color: var(--ac-error);
   font-size: 9px;
 }
 
@@ -415,7 +391,7 @@ onBeforeUnmount(disconnect)
   min-height: 0;
   overflow: auto;
   padding: 9px 13px;
-  color: #a9c7d1;
+  color: var(--ac-text);
   font-family: var(--font-mono);
   font-size: 9.5px;
   line-height: 1.6;
@@ -426,13 +402,13 @@ onBeforeUnmount(disconnect)
 .tail-log mark {
   padding: 1px 2px;
   border-radius: 2px;
-  background: #6d5522;
-  color: #ffdf91;
+  background: var(--ac-panel-raised);
+  color: var(--ac-warning);
 }
 
 .tail-empty {
   padding-top: 40px;
-  color: #496b7b;
+  color: var(--ac-text-muted);
   text-align: center;
 }
 
@@ -443,9 +419,9 @@ onBeforeUnmount(disconnect)
   display: flex;
   align-items: center;
   gap: 10px;
-  border-top: 1px solid #13283a;
-  background: #0b1a28;
-  color: #4f7284;
+  border-top: 1px solid var(--ac-border-soft);
+  background: var(--ac-panel);
+  color: var(--ac-text-muted);
   font-size: 7.5px;
 }
 
@@ -455,10 +431,10 @@ onBeforeUnmount(disconnect)
 }
 
 .paused-hint {
-  color: #9d8653;
+  color: var(--ac-warning);
 }
 
 .end-message {
-  color: #6d8c9c;
+  color: var(--ac-text-secondary);
 }
 </style>

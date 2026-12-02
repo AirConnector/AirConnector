@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { NButton, NCheckbox, NInput, NModal } from 'naive-ui'
+import { message } from '@/utils/naiveApi'
 import { sftpApi } from '@/api/sftp'
 import { apiError } from '@/api/client'
 import type { SFTPEntry } from '@/types'
@@ -70,7 +71,7 @@ watch(
 
 async function submit() {
   if (!props.entry || invalid.value) {
-    ElMessage.warning('请输入合法的八进制权限，例如 0755')
+    message.warning('请输入合法的八进制权限，例如 0755')
     return
   }
   const mode = props.entry.mode
@@ -78,11 +79,11 @@ async function submit() {
   saving.value = true
   try {
     await sftpApi.chmod(props.hostId, props.entry.path, normalized, recursive.value && recursiveAllowed.value)
-    ElMessage.success('权限已更新')
+    message.success('权限已更新')
     emit('saved')
     emit('update:modelValue', false)
   } catch (error) {
-    ElMessage.error(apiError(error))
+    message.error(apiError(error))
   } finally {
     saving.value = false
   }
@@ -90,12 +91,14 @@ async function submit() {
 </script>
 
 <template>
-  <el-dialog
-    :model-value="modelValue"
+  <NModal
+    :show="modelValue"
+    preset="card"
+    size="small"
     title="修改文件权限"
-    width="470px"
-    append-to-body
-    @update:model-value="emit('update:modelValue', $event)"
+    :bordered="false"
+    style="width: 470px"
+    @update:show="emit('update:modelValue', $event)"
   >
     <div v-if="entry" class="file-summary">
       <span class="file-badge">{{ entry.is_dir ? 'DIR' : 'FILE' }}</span>
@@ -113,9 +116,9 @@ async function submit() {
         <span class="role">
           <b>{{ group.label }}</b><small>{{ group.hint }}</small>
         </span>
-        <el-checkbox v-model="perms[group.key].read" @change="syncFromCheckboxes">r</el-checkbox>
-        <el-checkbox v-model="perms[group.key].write" @change="syncFromCheckboxes">w</el-checkbox>
-        <el-checkbox v-model="perms[group.key].execute" @change="syncFromCheckboxes">x</el-checkbox>
+        <NCheckbox :checked="perms[group.key].read" size="small" @update:checked="perms[group.key].read = $event; syncFromCheckboxes()">r</NCheckbox>
+        <NCheckbox :checked="perms[group.key].write" size="small" @update:checked="perms[group.key].write = $event; syncFromCheckboxes()">w</NCheckbox>
+        <NCheckbox :checked="perms[group.key].execute" size="small" @update:checked="perms[group.key].execute = $event; syncFromCheckboxes()">x</NCheckbox>
       </div>
     </div>
 
@@ -124,18 +127,18 @@ async function submit() {
         <strong>八进制权限</strong>
         <p>支持三位或 0 前缀四位形式</p>
       </div>
-      <el-input v-model="octalInput" class="octal-input mono" :class="{ invalid }" maxlength="4" @input="onOctalInput" />
+      <NInput v-model:value="octalInput" size="small" class="octal-input mono" :status="invalid ? 'error' : undefined" maxlength="4" @update:value="onOctalInput" />
     </div>
 
-    <el-checkbox v-if="recursiveAllowed" v-model="recursive" class="recursive-check">
+    <NCheckbox v-if="recursiveAllowed" v-model:checked="recursive" size="small" class="recursive-check">
       递归应用到所有子文件与子目录
-    </el-checkbox>
+    </NCheckbox>
 
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="invalid" @click="submit">应用权限</el-button>
+      <NButton size="small" @click="emit('update:modelValue', false)">取消</NButton>
+      <NButton size="small" type="primary" :loading="saving" :disabled="invalid" @click="submit">应用权限</NButton>
     </template>
-  </el-dialog>
+  </NModal>
 </template>
 
 <style scoped>
@@ -146,81 +149,26 @@ async function submit() {
   padding: 11px 12px;
   margin-bottom: 18px;
   border-radius: 9px;
-  border: 1px solid #e5edf2;
-  background: #f8fafc;
+  border: 1px solid var(--ac-border);
+  background: var(--ac-panel-inset);
 }
-
-.file-badge {
-  padding: 4px 5px;
-  border-radius: 4px;
-  background: #eaf4f2;
-  color: #298e7e;
-  font-family: var(--font-mono);
-  font-size: 7px;
-}
-
-.file-summary strong {
-  display: block;
-  color: #3b5064;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.file-summary code {
-  display: block;
-  margin-top: 3px;
-  color: #97a6b3;
-  font-family: var(--font-mono);
-  font-size: 8px;
-}
-
-.perm-table {
-  border: 1px solid #e7edf2;
-  border-radius: 9px;
-  overflow: hidden;
-}
-
+.file-badge { padding: 4px 5px; border-radius: 4px; background: var(--ac-panel-raised); color: var(--ac-primary); font-family: var(--font-mono, monospace); font-size: 7px; }
+.file-summary strong { display: block; color: var(--ac-text); font-size: 11px; font-weight: 600; }
+.file-summary code { display: block; margin-top: 3px; color: var(--ac-text-muted); font-family: var(--font-mono, monospace); font-size: 8px; }
+.perm-table { border: 1px solid var(--ac-border); border-radius: 9px; overflow: hidden; }
 .perm-row {
   display: grid;
   grid-template-columns: 1.5fr 0.7fr 0.7fr 0.7fr;
   align-items: center;
   min-height: 43px;
   padding: 0 13px;
-  border-bottom: 1px solid #f0f4f6;
+  border-bottom: 1px solid var(--ac-border-soft);
 }
-
-.perm-row:last-child {
-  border-bottom: 0;
-}
-
-.perm-row.header {
-  min-height: 30px;
-  background: #f9fbfc;
-  color: #98a6b3;
-  font-size: 8px;
-  letter-spacing: 0.04em;
-}
-
-.role b {
-  display: block;
-  color: #53677a;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.role small {
-  color: #a2afba;
-  font-size: 8px;
-}
-
-.perm-row :deep(.el-checkbox__label) {
-  font-family: var(--font-mono);
-  font-size: 8px;
-  color: #7c8e9e;
-  padding-left: 4px;
-}
-
+.perm-row:last-child { border-bottom: 0; }
+.perm-row.header { min-height: 30px; background: var(--ac-panel-inset); color: var(--ac-text-muted); font-size: 8px; letter-spacing: 0.04em; }
+.role b { display: block; color: var(--ac-text); font-family: var(--font-mono, monospace); font-size: 9px; font-weight: 600; }
+.role small { color: var(--ac-text-muted); font-size: 8px; }
+.perm-row :deep(.n-checkbox__label) { font-family: var(--font-mono, monospace); font-size: 8px; color: var(--ac-text-secondary); }
 .octal-row {
   display: flex;
   align-items: center;
@@ -228,42 +176,13 @@ async function submit() {
   margin-top: 17px;
   padding: 12px 13px;
   border-radius: 9px;
-  background: #f6fbfa;
-  border: 1px solid #e4f0ed;
+  background: var(--ac-panel-raised);
+  border: 1px solid var(--ac-border);
 }
-
-.octal-row strong {
-  color: #4d665f;
-  font-size: 10.5px;
-  font-weight: 650;
-}
-
-.octal-row p {
-  margin: 3px 0 0;
-  color: #94a49f;
-  font-size: 8px;
-}
-
-.octal-input {
-  width: 100px;
-}
-
-.octal-input :deep(.el-input__wrapper) {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  letter-spacing: 0.12em;
-}
-
-.octal-input.invalid :deep(.el-input__wrapper) {
-  box-shadow: 0 0 0 1px #e17f86 inset;
-}
-
-.recursive-check {
-  margin-top: 15px;
-}
-
-.recursive-check :deep(.el-checkbox__label) {
-  color: #6c8091;
-  font-size: 10px;
-}
+.octal-row strong { color: var(--ac-text); font-size: 10.5px; font-weight: 650; }
+.octal-row p { margin: 3px 0 0; color: var(--ac-text-muted); font-size: 8px; }
+.octal-input { width: 100px; }
+.octal-input :deep(input) { font-family: var(--font-mono, monospace); font-size: 13px; letter-spacing: 0.12em; }
+.recursive-check { margin-top: 15px; }
+.recursive-check :deep(.n-checkbox__label) { color: var(--ac-text-secondary); font-size: 10px; }
 </style>

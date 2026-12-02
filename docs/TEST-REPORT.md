@@ -187,3 +187,31 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 2. 浏览器弱网通过 Playwright `setOffline` 模拟，未使用 `tc netem` 做丢包/延迟/抖动注入。
 3. 压力/容量测试（大量并发会话、超大文件、长时间运行）不在本次范围内；本次以功能正确性、安全边界和故障恢复为主。
 4. 一次性 ticket 保存在进程内存中：重启后所有在途 ticket 失效（客户端自动重新换取，无感知）；多实例部署时每实例独立签发与消费，需配合粘性会话。
+
+## 6. 2026-12-02 前端 UI/UX 重构（Element Plus → Naive UI）
+
+### 6.1 重构范围
+
+| 维度 | 内容 |
+| --- | --- |
+| 组件库 | 全面替换为 `naive-ui@2.45` + `lucide-vue-next`（线条图标），从 package.json 与全部源码移除 Element Plus |
+| 主题 | 新增 [src/theme/naiveTheme.ts](../web/src/theme/naiveTheme.ts)：Logo 色板固化为 Design Tokens（暗色默认，亮色可切换并持久化），`GlobalThemeOverrides` 挂载到根 `NConfigProvider`；所有组件颜色经 `var(--ac-*)` CSS 变量获取，零硬编码 hex |
+| 布局 | `AppLayout` 重构为 52px 图标导航轨（`NTooltip` 提示、会话数徽标、`Ctrl+K` / 主题切换 / 头像下拉）；`Login` 重构为居中窄卡片 + 径向渐变 + 429 冷却 `NAlert` |
+| 密度 | 表格 `NDataTable size="small"`、按钮/输入/表单统一 small；管理页统一「顶部操作栏 + 全高表格 + NModal 表单」布局，去除装饰性 hero 卡片 |
+| 工作区 | 标签栏 36px 带双链路呼吸灯；主区/指令栏与终端分屏均改用 `NSplit`（拖拽调整 + 折叠）；广播模式暖橙描边；终端底部 IDE 状态栏 26px |
+| SFTP | 路径 `NBreadcrumb`、`NDataTable` 受控多选 + 远端排序 + 右键 `NDropdown` 手动定位菜单、拖拽上传遮罩、传输浮动卡片 |
+| 无障碍 | 关键 `NModal` 补 `aria-label`，指令参数输入框经 `input-props` 关联 accessible name（Playwright `getByRole` 可定位） |
+| 兼容 | E2E 选择器同步迁移（`.el-table__row` → `tr[data-sftp-path]`、`.n-dropdown-option` 等） |
+
+### 6.2 零回归验证
+
+- `vue-tsc --noEmit`：0 错误；`npm run build` 成功（webdist 2.5MB）
+- Vitest：14/14 通过
+- 后端 `go test ./...`：9 包全部通过（未触碰后端与 WS 二进制协议）
+- Playwright E2E（本地 SSH + tmux 真实环境）：**5/5 通过**，覆盖终端交互/搜索/导出/弱网输入护栏、SFTP XSS 消毒 + 在线编辑 + 路径联动、105 文件夹拖拽上传、外观持久化、共享指令过滤 + 参数执行
+- 迁移期间修复的布局缺陷：NSplit pane 类名实为 `n-split-pane-1/2`（非 `.n-split-pane`）；`flex-height` + 虚拟滚动在嵌套 flex 容器内高度计算为 0，改回常规渲染；`scroll-x` 需与列宽合计一致，否则固定列遮挡操作按钮
+
+### 6.3 遗留事项
+
+- 大目录（1000+ 项）的 `virtual-scroll` 待在嵌套 flex 布局修复后重新启用并复测。
+- 亮色模式下终端区仍保持深色画布（终端主题独立于应用主题），与规范一致。

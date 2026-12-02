@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Lock, WarningFilled } from '@element-plus/icons-vue'
+import { NAlert, NButton, NIcon, NModal, NSpace } from 'naive-ui'
+import { LockKeyhole, TriangleAlert } from 'lucide-vue-next'
 import { hostsApi } from '@/api/hosts'
 import { apiError } from '@/api/client'
+import { message } from '@/utils/naiveApi'
 import type { Host } from '@/types'
 
 const props = defineProps<{
@@ -35,7 +36,7 @@ async function trust() {
   errorMessage.value = ''
   try {
     const result = await hostsApi.trustHostKey(props.hostId, props.actual)
-    ElMessage.success('已信任新的 SSH 主机指纹')
+    message.success('已信任新的 SSH 主机指纹')
     emit('trusted', result.host)
     emit('update:modelValue', false)
   } catch (error) {
@@ -51,26 +52,23 @@ function cancel() {
 </script>
 
 <template>
-  <el-dialog
-    :model-value="modelValue"
-    width="650px"
-    append-to-body
-    :close-on-click-modal="false"
-    class="host-key-dialog"
-    @update:model-value="emit('update:modelValue', $event)"
+  <NModal
+    :show="modelValue"
+    preset="card"
+    size="small"
+    class="host-key-modal"
+    :mask-closable="false"
+    @update:show="emit('update:modelValue', $event)"
   >
     <template #header>
       <div class="key-warning-head">
-        <span class="warning-mark"><el-icon><WarningFilled /></el-icon></span>
-        <div>
-          <span class="warning-kicker">SECURITY WARNING</span>
-          <h3>SSH 主机指纹已变更</h3>
-        </div>
+        <span class="warning-mark"><NIcon :size="19"><TriangleAlert /></NIcon></span>
+        <div><span class="warning-kicker">SECURITY WARNING</span><h3>SSH 主机指纹已变更</h3></div>
       </div>
     </template>
 
     <div class="warning-intro">
-      <el-icon><Lock /></el-icon>
+      <NIcon :size="16"><LockKeyhole /></NIcon>
       <p>
         目标主机 <strong>{{ hostName }}</strong> 返回的公钥与首次信任时记录的不一致。
         这可能是系统重装、SSH 服务重配，也可能是中间人攻击。请在确认变更来源后再信任新指纹。
@@ -78,145 +76,41 @@ function cancel() {
     </div>
 
     <div class="fingerprint-compare">
-      <div class="fingerprint-card expected">
-        <span>原记录指纹</span>
-        <code>{{ expected || '未记录' }}</code>
-      </div>
+      <div class="fingerprint-card expected"><span>原记录指纹</span><code class="mono">{{ expected || '未记录' }}</code></div>
       <div class="compare-arrow">→</div>
-      <div class="fingerprint-card actual">
-        <span>当前服务器指纹</span>
-        <code>{{ actual || '未知' }}</code>
-      </div>
+      <div class="fingerprint-card actual"><span>当前服务器指纹</span><code class="mono">{{ actual || '未知' }}</code></div>
     </div>
 
-    <el-alert
-      type="error"
-      :closable="false"
-      show-icon
-      title="只有在确认目标服务器确实发生了系统重装或 SSH 主机密钥轮换后，才应信任新指纹。"
-    />
+    <NAlert type="error" :show-icon="true" :bordered="false">只有在确认目标服务器确实发生了系统重装或 SSH 主机密钥轮换后，才应信任新指纹。</NAlert>
     <div v-if="errorMessage" class="trust-error">{{ errorMessage }}</div>
 
     <template #footer>
-      <el-button @click="cancel">取消并断开</el-button>
-      <el-button type="danger" :loading="trusting" :disabled="!canTrust" @click="trust">
-        信任新指纹并重连
-      </el-button>
+      <NSpace justify="end" :size="8">
+        <NButton size="small" @click="cancel">取消并断开</NButton>
+        <NButton size="small" type="error" :loading="trusting" :disabled="!canTrust" @click="trust">信任新指纹并重连</NButton>
+      </NSpace>
     </template>
-  </el-dialog>
+  </NModal>
 </template>
 
 <style scoped>
-.key-warning-head {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-}
-
-.warning-mark {
-  width: 38px;
-  height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: #fbeceb;
-  color: #d3545b;
-  font-size: 18px;
-}
-
-.warning-kicker {
-  display: block;
-  color: #b36a6e;
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.1em;
-}
-
-.key-warning-head h3 {
-  margin: 3px 0 0;
-  color: #8e363d;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.warning-intro {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  padding: 12px;
-  margin-bottom: 15px;
-  border: 1px solid #f0dddd;
-  border-radius: 9px;
-  background: #fff9f8;
-  color: #7c6464;
-}
-
-.warning-intro > .el-icon {
-  margin-top: 2px;
-  color: #c45b62;
-}
-
-.warning-intro p {
-  margin: 0;
-  font-size: 10px;
-  line-height: 1.75;
-}
-
-.warning-intro strong {
-  color: #743e42;
-}
-
-.fingerprint-compare {
-  display: grid;
-  grid-template-columns: 1fr 22px 1fr;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 15px;
-}
-
-.fingerprint-card {
-  min-width: 0;
-  padding: 10px 11px;
-  border-radius: 8px;
-  border: 1px solid #e4eaef;
-  background: #f9fbfc;
-}
-
-.fingerprint-card.actual {
-  border-color: #f0d7d8;
-  background: #fffafa;
-}
-
-.fingerprint-card span {
-  display: block;
-  margin-bottom: 5px;
-  color: #8d9ba7;
-  font-size: 8px;
-}
-
-.fingerprint-card code {
-  display: block;
-  color: #53697b;
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  line-height: 1.55;
-  word-break: break-all;
-}
-
-.fingerprint-card.actual code {
-  color: #a84e55;
-}
-
-.compare-arrow {
-  color: #b9a6a7;
-  text-align: center;
-  font-family: var(--font-mono);
-}
-
-.trust-error {
-  margin-top: 10px;
-  color: #b64047;
-  font-size: 9px;
-}
+.host-key-modal { width: 650px; max-width: calc(100vw - 32px); }
+.key-warning-head { display: flex; align-items: center; gap: 11px; }
+.warning-mark { width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px; background: var(--ac-panel-raised); color: var(--ac-error); }
+.warning-kicker { display: block; color: var(--ac-error); font-family: var(--font-mono, monospace); font-size: 7px; letter-spacing: .1em; }
+.key-warning-head h3 { margin: 3px 0 0; color: var(--ac-text); font-size: 15px; font-weight: 700; }
+.warning-intro { display: flex; gap: 9px; align-items: flex-start; padding: 12px; margin-bottom: 15px; border: 1px solid var(--ac-border); border-radius: 8px; background: var(--ac-panel-raised); color: var(--ac-text-secondary); }
+.warning-intro > .n-icon { margin-top: 2px; color: var(--ac-error); flex-shrink: 0; }
+.warning-intro p { margin: 0; font-size: 10px; line-height: 1.75; }
+.warning-intro strong { color: var(--ac-text); }
+.fingerprint-compare { display: grid; grid-template-columns: 1fr 22px 1fr; gap: 6px; align-items: center; margin-bottom: 15px; }
+.fingerprint-card { min-width: 0; padding: 10px 11px; border-radius: 8px; border: 1px solid var(--ac-border); background: var(--ac-panel-raised); }
+.fingerprint-card.actual { border-color: var(--ac-error); }
+.fingerprint-card span { display: block; margin-bottom: 5px; color: var(--ac-text-secondary); font-size: 8px; }
+.fingerprint-card code { display: block; color: var(--ac-text); font-size: 8.5px; line-height: 1.55; word-break: break-all; }
+.fingerprint-card.actual code { color: var(--ac-error); }
+.compare-arrow { color: var(--ac-text-muted); text-align: center; font-family: var(--font-mono, monospace); }
+.trust-error { margin-top: 10px; color: var(--ac-error); font-size: 9px; }
+.mono { font-family: var(--font-mono, monospace); }
+@media (max-width: 560px) { .fingerprint-compare { grid-template-columns: 1fr; } .compare-arrow { transform: rotate(90deg); } }
 </style>

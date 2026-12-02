@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Close, Collection, Plus, VideoPlay } from '@element-plus/icons-vue'
+import { NButton, NDropdown } from 'naive-ui'
+import { BookOpen, Play, Plus, X } from 'lucide-vue-next'
+import { dialog, message } from '@/utils/naiveApi'
 import { useTabsStore } from '@/stores/tabs'
 import { hostsApi } from '@/api/hosts'
 import { apiError } from '@/api/client'
@@ -15,6 +16,17 @@ const tabsStore = useTabsStore()
 const booting = ref(false)
 const contextTab = ref<(typeof tabsStore.tabs)[number] | null>(null)
 const contextPosition = ref({ x: 0, y: 0 })
+const contextOptions = computed(() => {
+  const options = [
+    { label: '重新连接', key: 'reconnect' },
+    { label: '关闭其他标签', key: 'close-others' },
+    { label: '关闭标签', key: 'close' },
+  ]
+  if (contextTab.value?.sessionMode === 'tmux' || contextTab.value?.sessionMode === 'screen') {
+    options.unshift({ label: '后台挂起（保持远端任务运行）', key: 'detach' })
+  }
+  return options
+})
 
 const activeTab = computed(() => tabsStore.activeTab)
 
@@ -50,20 +62,44 @@ function detachTab() {
 
 onBeforeUnmount(closeTabContextMenu)
 
+function handleContextAction(key: string) {
+  const tab = contextTab.value
+  closeTabContextMenu()
+  if (!tab) return
+  if (key === 'detach') {
+    contextTab.value = tab
+    detachTab()
+  } else if (key === 'close') closeTab(tab.key)
+  else if (key === 'close-others') {
+    for (const other of [...tabsStore.tabs]) {
+      if (other.key !== tab.key) closeTab(other.key)
+    }
+  } else if (key === 'reconnect') {
+    tabsStore.setActive(tab.key)
+    window.dispatchEvent(new CustomEvent('airconnector:reconnect-tab', { detail: tab.key }))
+  }
+}
+
 async function closeAll() {
   if (!tabsStore.tabs.length) return
   try {
-    await ElMessageBox.confirm('关闭全部工作标签会终止当前所有 SSH 会话。', '关闭全部标签', {
-      type: 'warning',
-      confirmButtonText: '全部关闭',
-      cancelButtonText: '取消',
+    await new Promise<void>((resolve, reject) => {
+    dialog.warning({
+      title: '关闭全部标签',
+      content: '关闭全部工作标签会终止当前所有 SSH 会话。',
+      positiveText: '全部关闭',
+      negativeText: '取消',
+      onPositiveClick: () => resolve(),
+      onNegativeClick: () => reject(new Error('cancel')),
+      onClose: () => reject(new Error('cancel')),
     })
+  })
     for (const tab of [...tabsStore.tabs]) {
       closeTabTerminalSessions(tab.key)
       tabsStore.close(tab.key)
     }
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(apiError(error))
+    if (error !== 'cancel' && error !== 'close') message.error(apiError(error))
   }
 }
 
@@ -86,7 +122,7 @@ onMounted(async () => {
     const host = await hostsApi.get(hostID)
     tabsStore.open(host)
   } catch (error) {
-    ElMessage.error(apiError(error))
+    message.error(apiError(error))
   } finally {
     booting.value = false
   }
@@ -108,18 +144,18 @@ onMounted(async () => {
         >
           <span class="tab-link-dot" :class="tab.connectionState || 'connecting'" :title="`链路状态：${tab.connectionState || 'connecting'}`" />
           <span class="tab-status" :class="{ terminal: tab.mode === 'terminal' }">
-            <el-icon><component :is="tab.mode === 'terminal' ? VideoPlay : Collection" /></el-icon>
+            <component :is="tab.mode === 'terminal' ? Play : BookOpen" :size="13" />
           </span>
           <span class="tab-copy">
             <strong>{{ tab.host.name }}</strong>
             <small class="mono">{{ tab.host.username }}@{{ displayHost(tab.host.host, tab.host.port) }}</small>
           </span>
           <span class="tab-close" @click.stop="closeTab(tab.key)">
-            <el-icon><Close /></el-icon>
+            <X :size="13" />
           </span>
         </button>
         <button type="button" class="tab-add" title="连接新主机" @click="goHosts">
-          <el-icon><Plus /></el-icon>
+          <Plus :size="16" />
         </button>
       </div>
       <div class="tabbar-right">
@@ -144,7 +180,7 @@ onMounted(async () => {
         <span class="empty-kicker">NO ACTIVE SESSION</span>
         <h2>打开一个终端会话</h2>
         <p>从主机资产中选择目标服务器，开始 SSH 终端或 SFTP 文件管理。</p>
-        <el-button type="primary" :icon="Plus" @click="goHosts">选择主机</el-button>
+        <NButton type="primary" size="small" @click="goHosts"><template #icon><Plus :size="14" /></template>选择主机</NButton>
         <div class="empty-features">
           <span><i /> WebSocket PTY</span>
           <span><i /> 系统自动识别</span>
@@ -166,493 +202,60 @@ onMounted(async () => {
       />
     </div>
 
-    <Teleport to="body">
-      <div v-if="contextTab" class="tab-context-layer" @mousedown="closeTabContextMenu">
-        <div class="tab-context-menu" :style="{ left: `${contextPosition.x}px`, top: `${contextPosition.y}px` }" @mousedown.stop>
-          <button
-            v-if="contextTab.sessionMode === 'tmux' || contextTab.sessionMode === 'screen'"
-            type="button"
-            @click="detachTab"
-          >
-            后台挂起（保持远端任务运行）
-          </button>
-          <button type="button" class="danger" @click="closeTab(contextTab.key); closeTabContextMenu()">关闭标签页</button>
-        </div>
-      </div>
-    </Teleport>
+    <NDropdown
+      v-if="contextTab"
+      trigger="manual"
+      placement="bottom-start"
+      :show="true"
+      :x="contextPosition.x"
+      :y="contextPosition.y"
+      :options="contextOptions"
+      @select="handleContextAction"
+      @clickoutside="closeTabContextMenu"
+    />
   </div>
 </template>
 
 <style scoped>
-.workspace-page {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  height: calc(100vh - 132px);
-}
-
-.workspace-tabbar {
-  height: 42px;
-  flex: 0 0 42px;
-  display: flex;
-  align-items: stretch;
-  gap: 10px;
-  border-bottom: 1px solid #dfe7ee;
-}
-
-.tabs-scroll {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: stretch;
-  gap: 3px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding-bottom: 1px;
-}
-
-.tabs-scroll::-webkit-scrollbar {
-  height: 3px;
-}
-
-.workspace-tab {
-  position: relative;
-  flex: 0 0 auto;
-  max-width: 270px;
-  min-width: 150px;
-  height: 38px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 9px 0 10px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
-  background: transparent;
-  color: #7a8da0;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.15s ease;
-}
-
-.workspace-tab:hover {
-  background: rgba(255, 255, 255, 0.58);
-}
-
-.workspace-tab.active {
-  background: #fff;
-  border-color: #dfe7ee;
-  color: #21374a;
-}
-
-.workspace-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  background: #fff;
-}
-
-.workspace-tab.active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  border-radius: 8px 8px 0 0;
-  background: var(--teal);
-}
-
-.tab-status {
-  width: 23px;
-  height: 23px;
-  flex: 0 0 23px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: #eef2fb;
-  color: #667ec5;
-  font-size: 9px;
-}
-
-.tab-status.terminal {
-  background: #eaf7f4;
-  color: #138d79;
-}
-
-.tab-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.tab-copy strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.tab-copy small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #9aa9b7;
-  font-size: 7.5px;
-}
-
-.tab-close {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  color: #a8b5c1;
-  font-size: 9px;
-}
-
-.tab-close:hover {
-  background: #f2dadd;
-  color: #b84850;
-}
-
-.tab-add {
-  width: 31px;
-  flex: 0 0 31px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: #8c9dac;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 1px 0 4px;
-}
-
-.tab-add:hover {
-  background: #eaf3f1;
-  color: var(--teal);
-}
-
-.tabbar-right {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-bottom: 2px;
-}
-
-.workspace-mode {
-  color: #a3b0bc;
-  font-family: var(--font-mono);
-  font-size: 7.5px;
-  letter-spacing: 0.1em;
-}
-
-.close-all {
-  border: 0;
-  background: transparent;
-  color: #9aa9b6;
-  font-size: 9px;
-  cursor: pointer;
-}
-
-.close-all:hover {
-  color: #bb4b53;
-}
-
-.workspace-body {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-}
-
-.workspace-empty {
-  height: 100%;
-  min-height: 420px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  border: 1px dashed #d9e3eb;
-  border-radius: 14px;
-  background:
-    linear-gradient(rgba(34, 74, 99, 0.028) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(34, 74, 99, 0.028) 1px, transparent 1px),
-    radial-gradient(circle at 50% 40%, rgba(13, 157, 136, 0.035), transparent 34%),
-    rgba(255, 255, 255, 0.52);
-  background-size:
-    30px 30px,
-    30px 30px,
-    auto,
-    auto;
-}
-
-.empty-art {
-  position: relative;
-  width: 190px;
-  height: 130px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-}
-
-.empty-screen {
-  position: relative;
-  z-index: 2;
-  width: 148px;
-  height: 94px;
-  padding: 15px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-radius: 10px;
-  background: #0a1725;
-  box-shadow:
-    0 22px 45px rgba(10, 26, 41, 0.18),
-    0 0 0 1px #173143;
-  text-align: left;
-  font-family: var(--font-mono);
-  font-size: 8px;
-}
-
-.empty-screen::before {
-  content: '';
-  position: absolute;
-  top: 7px;
-  left: 8px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #375566;
-  box-shadow:
-    8px 0 #375566,
-    16px 0 #375566;
-}
-
-.line {
-  color: #93acbb;
-  margin-top: 3px;
-}
-
-.line:first-of-type {
-  margin-top: 8px;
-}
-
-.line b {
-  color: #2dd0b4;
-  margin-right: 5px;
-}
-
-.line.dim {
-  color: #4f6c80;
-}
-
-.cursor-line {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.cursor-line i {
-  width: 5px;
-  height: 9px;
-  background: #9adfd3;
-  animation: blink 1.2s steps(1) infinite;
-}
-
-@keyframes blink {
-  50% {
-    opacity: 0.2;
-  }
-}
-
-.orbit {
-  position: absolute;
-  border-radius: 50%;
-  border: 1px solid #d9e8e5;
-}
-
-.orbit.one {
-  width: 182px;
-  height: 118px;
-  transform: rotate(-13deg);
-}
-
-.orbit.two {
-  width: 130px;
-  height: 160px;
-  border-style: dashed;
-  border-color: #e4dded;
-  transform: rotate(28deg);
-}
-
-.empty-kicker {
-  color: #9aacb9;
-  font-family: var(--font-mono);
-  font-size: 7.5px;
-  letter-spacing: 0.13em;
-}
-
-.workspace-empty h2 {
-  margin: 9px 0 7px;
-  color: #21364a;
-  font-size: 20px;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-}
-
-.workspace-empty p {
-  margin: 0 0 16px;
-  max-width: 380px;
-  color: #8495a5;
-  font-size: 11px;
-  line-height: 1.7;
-}
-
-.empty-features {
-  display: flex;
-  gap: 16px;
-  margin-top: 22px;
-  color: #a2b0bd;
-  font-size: 8.5px;
-}
-
-.empty-features span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.empty-features i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #7ecdc0;
-}
-
-.workspace-loading {
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: #8295a6;
-  font-size: 11px;
-}
-
-.spinner {
-  width: 17px;
-  height: 17px;
-  border: 2px solid #dce7ee;
-  border-top-color: var(--teal);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-
-.tab-link-dot {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 5px;
-  border-radius: 50%;
-  background: #b4c1cb;
-}
-
-.tab-link-dot.connected {
-  background: #24ae92;
-  box-shadow: 0 0 0 2px rgba(36, 174, 146, .1);
-}
-
-.tab-link-dot.reconnecting {
-  background: #d8a445;
-  animation: tab-pulse 1.1s ease-in-out infinite;
-}
-
-.tab-link-dot.failed {
-  background: #d8676e;
-}
-
-@keyframes tab-pulse {
-  50% { opacity: .3; }
-}
-
-.tab-context-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 130;
-}
-
-.tab-context-menu {
-  position: fixed;
-  width: 250px;
-  padding: 5px;
-  border-radius: 9px;
-  border: 1px solid #dce6ed;
-  background: #fff;
-  box-shadow: 0 18px 48px rgba(16, 35, 51, .2);
-}
-
-.tab-context-menu button {
-  width: 100%;
-  min-height: 31px;
-  padding: 5px 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #536a7c;
-  font-size: 9.5px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.tab-context-menu button:hover {
-  background: #f2f9f7;
-  color: #178773;
-}
-
-.tab-context-menu button.danger:hover {
-  background: #fdf0f0;
-  color: #b84c53;
-}
-
-@media (max-width: 680px) {
-  .workspace-page {
-    height: calc(100vh - 98px);
-  }
-
-  .workspace-mode,
-  .close-all {
-    display: none;
-  }
-
-  .workspace-tab {
-    min-width: 128px;
-  }
-
-  .tab-copy small {
-    display: none;
-  }
-}
+.workspace-page { height: 100vh; display: flex; flex-direction: column; min-width: 0; background: var(--ac-canvas); }
+.workspace-tabbar { height: 36px; flex: 0 0 36px; display: flex; align-items: stretch; border-bottom: 1px solid var(--ac-border); background: var(--ac-panel-inset); }
+.tabs-scroll { flex: 1; min-width: 0; display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden; }
+.tabs-scroll::-webkit-scrollbar { height: 3px; }
+.workspace-tab { position: relative; flex: 0 0 auto; max-width: 230px; min-width: 130px; height: 36px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border: 0; border-right: 1px solid var(--ac-border-soft); background: transparent; color: var(--ac-text-secondary); cursor: pointer; text-align: left; }
+.workspace-tab:hover { background: var(--ac-hover); color: var(--ac-text); }
+.workspace-tab.active { background: var(--ac-panel); color: var(--ac-text); box-shadow: inset 0 2px var(--ac-primary); }
+.tab-link-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--ac-warning); }
+.tab-link-dot.connected { background: var(--ac-success); }
+.tab-link-dot.reconnecting, .tab-link-dot.connecting { background: var(--ac-warning); animation: tab-pulse 1s infinite; }
+.tab-link-dot.failed { background: var(--ac-error); }
+@keyframes tab-pulse { 50% { opacity: .35; } }
+.tab-status { display: flex; color: var(--ac-text-muted); }
+.tab-status.terminal { color: var(--ac-primary); }
+.tab-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.tab-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 550; }
+.tab-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; color: var(--ac-text-muted); }
+.tab-close { display: flex; padding: 2px; border-radius: 3px; color: var(--ac-text-muted); }
+.tab-close:hover { background: var(--ac-panel-raised); color: var(--ac-error); }
+.tab-add { width: 34px; border: 0; background: transparent; color: var(--ac-text-secondary); cursor: pointer; display: grid; place-items: center; }
+.tab-add:hover { color: var(--ac-primary); background: var(--ac-hover); }
+.tabbar-right { display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+.workspace-mode { font: 9px var(--font-mono); letter-spacing: .06em; color: var(--ac-text-muted); }
+.close-all { border: 0; background: transparent; color: var(--ac-text-secondary); font-size: 10px; cursor: pointer; }
+.close-all:hover { color: var(--ac-error); }
+.workspace-body { flex: 1; min-height: 0; padding: 8px; }
+.workspace-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ac-text-secondary); }
+.workspace-empty h2 { margin: 0; font-size: 18px; color: var(--ac-text); }
+.workspace-empty p { margin: 0 0 8px; font-size: 12px; }
+.empty-art { margin-bottom: 10px; }
+.empty-screen { width: 260px; padding: 14px; border: 1px solid var(--ac-border); border-radius: 6px; background: var(--ac-terminal-bg); font: 11px/1.9 var(--font-mono); }
+.empty-screen .line { display: block; }
+.empty-screen b { color: var(--ac-primary); }
+.empty-screen .dim { color: var(--ac-text-muted); }
+.cursor-line i { display: inline-block; width: 6px; height: 12px; margin-left: 4px; background: var(--ac-primary); animation: tab-pulse 1.2s steps(1) infinite; }
+.empty-kicker { font: 9px var(--font-mono); letter-spacing: .12em; color: var(--ac-primary); }
+.empty-features { display: flex; gap: 14px; margin-top: 12px; font-size: 10px; color: var(--ac-text-muted); }
+.empty-features i { display: inline-block; width: 4px; height: 4px; margin-right: 4px; border-radius: 50%; background: var(--ac-success); }
+.workspace-loading { height: 100%; display: grid; place-items: center; color: var(--ac-text-secondary); }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--ac-border); border-top-color: var(--ac-primary); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>

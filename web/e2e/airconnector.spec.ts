@@ -65,9 +65,9 @@ async function upload(
 
 async function loginUI(page: Page) {
   await page.goto('/login')
-  await page.getByPlaceholder('请输入用户名').fill(ADMIN_USER)
-  await page.getByPlaceholder('请输入密码').fill(ADMIN_PASS)
-  await page.getByRole('button', { name: /进入控制台/ }).click()
+  await page.getByPlaceholder('用户名').fill(ADMIN_USER)
+  await page.getByPlaceholder('密码').fill(ADMIN_PASS)
+  await page.getByRole('button', { name: /进入工作台/ }).click()
   await page.waitForURL('**/hosts')
 }
 
@@ -176,34 +176,33 @@ test('SFTP markdown sanitization, online edit, and open-terminal path linkage', 
   await expect(page.locator('.sftp-footer')).toContainText('SFTP 已连接')
 
   // Markdown preview must sanitize event handlers and script tags.
-  const markdownRow = page.locator('.el-table__row', { hasText: 'e2e-xss.md' })
+  const markdownRow = page.locator('tr', { hasText: 'e2e-xss.md' })
   await expect(markdownRow).toBeVisible()
   await markdownRow.locator('.more-button').click()
-  await page.locator('.el-dropdown-menu__item', { hasText: '预览' }).click()
+  await page.locator('.n-dropdown-option', { hasText: '预览' }).click()
   await expect(page.locator('.markdown-body')).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
-  await page.locator('.el-dialog__headerbtn').click()
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
 
   // CodeMirror edit + Ctrl+S persists content.
-  const editRow = page.locator('.el-table__row', { hasText: 'e2e-edit.conf' })
+  const editRow = page.locator('tr', { hasText: 'e2e-edit.conf' })
   await editRow.locator('.file-actions button').nth(1).click()
   await expect(page.locator('.cm-editor')).toBeVisible()
   await page.locator('.cm-content').click()
   await page.keyboard.press('Control+End')
   await page.keyboard.type('\n# edited-by-e2e')
   await page.keyboard.press('Control+S')
-  await expect(page.locator('.el-message')).toContainText('文件已保存', { timeout: 10_000 })
+  await expect(page.locator('.n-message')).toContainText('文件已保存', { timeout: 10_000 })
   const read = await request.get(`/api/sftp/${hostId}/read?path=${encodeURIComponent(`${REMOTE_HOME}/e2e-edit.conf`)}`, {
     headers: { Authorization: `Bearer ${token}` },
   })
   expect(await read.text()).toContain('edited-by-e2e')
-  await page.locator('.editor-close, .el-dialog__headerbtn').first().click()
+  await page.locator('.editor-close').click()
 
   // Context-menu "open terminal here" switches modes and runs cd '<path>'.
-  const folderRow = page.locator('.el-table__row', { hasText: 'e2e-folder' })
+  const folderRow = page.locator('tr', { hasText: 'e2e-folder' })
   await folderRow.click({ button: 'right' })
-  await expect(page.locator('.sftp-context-menu')).toBeVisible()
-  await page.locator('.sftp-context-menu button', { hasText: '在此目录打开终端' }).click()
+  await page.locator('.n-dropdown-option', { hasText: '在此目录打开终端' }).click()
   await expect(page.locator('.terminal-layout')).toBeVisible()
   await expect.poll(() => terminalText(page), { timeout: 10_000 }).toContain(`cd '${REMOTE_HOME}/e2e-folder'`)
 })
@@ -318,7 +317,7 @@ test('shared command OS filtering and placeholder dialog execution', async ({ pa
   const sidebar = page.locator('.command-sidebar')
   await expect(sidebar).toBeVisible()
   await sidebar.locator('.scope-select').click()
-  await page.locator('.el-select-dropdown__item', { hasText: '共享库' }).click()
+  await page.locator('.n-base-select-option', { hasText: '共享库' }).click()
   await expect(sidebar.locator('.command-search')).toBeVisible()
   await expect(sidebar.locator('.command-item', { hasText: commandTitle })).toBeVisible()
   await expect(sidebar.locator('.command-item', { hasText: sentinelTitle })).toHaveCount(0)

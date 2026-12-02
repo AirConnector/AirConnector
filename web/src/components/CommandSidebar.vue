@@ -1,17 +1,29 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  NButton,
+  NCheckbox,
+  NIcon,
+  NInput,
+  NPopover,
+  NScrollbar,
+  NSelect,
+  NTag,
+  NTooltip,
+} from 'naive-ui'
+import {
   ArrowLeft,
   ArrowRight,
-  Collection,
+  Check,
   Cpu,
-  RefreshRight,
+  Library,
+  Play,
+  RefreshCw,
   Search,
-  Share,
-  User,
-  VideoPlay,
-} from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+  Share2,
+  UserRound,
+  X,
+} from 'lucide-vue-next'
 import { commandsApi, type CommandScope } from '@/api/commands'
 import { apiError } from '@/api/client'
 import { osLabel, osPresets, targetLabel, versionsFor } from '@/utils/osPresets'
@@ -47,11 +59,17 @@ const filterOpen = ref(false)
 const manualFilter = ref(false)
 const effectiveOS = ref(props.osName)
 const effectiveVersion = ref(props.osVersion)
-const width = ref(306)
 let requestSequence = 0
-let resizing = false
-let resizeStartX = 0
-let resizeStartWidth = 0
+
+const scopeOptions = [
+  { label: '个人库', value: 'personal' },
+  { label: '共享库', value: 'shared' },
+]
+const osOptions = computed(() => osPresets.map((os) => ({ label: os.label, value: os.name })))
+const versionOptions = computed(() => draftVersions.value.map((version) => ({
+  label: version === '*' ? '全部版本' : version,
+  value: version,
+})))
 
 const detectedLabel = computed(() => {
   if (!props.osName) return '系统待探测'
@@ -171,237 +189,165 @@ function resetFilter() {
   filterOpen.value = false
 }
 
-function startResize(event: PointerEvent) {
-  if (props.collapsed) return
-  resizing = true
-  resizeStartX = event.clientX
-  resizeStartWidth = width.value
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  window.addEventListener('pointermove', onResize)
-  window.addEventListener('pointerup', stopResize)
-}
-
-function onResize(event: PointerEvent) {
-  if (!resizing) return
-  const next = resizeStartWidth + (resizeStartX - event.clientX)
-  width.value = Math.min(430, Math.max(280, next))
-}
-
-function stopResize() {
-  resizing = false
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-  window.removeEventListener('pointermove', onResize)
-  window.removeEventListener('pointerup', stopResize)
-}
-
-const savedWidth = Number(localStorage.getItem('airconnector.sidebar.width'))
-if (savedWidth >= 280 && savedWidth <= 430) width.value = savedWidth
-watch(width, (value) => localStorage.setItem('airconnector.sidebar.width', String(value)))
 
 onMounted(() => {
   void load()
 })
 
-onBeforeUnmount(stopResize)
+
 
 defineExpose({ refresh: load })
 </script>
 
 <template>
-  <aside
-    class="command-sidebar"
-    :class="{ collapsed }"
-    :style="{ width: collapsed ? '46px' : `${width}px` }"
-  >
-    <div v-if="!collapsed" class="resize-handle" @pointerdown="startResize" />
-
+  <aside class="command-sidebar" :class="{ collapsed }">
     <div v-if="collapsed" class="collapsed-rail">
-      <button type="button" class="rail-button expand" title="展开指令面板" @click="emit('update:collapsed', false)">
-        <el-icon><ArrowLeft /></el-icon>
-      </button>
-      <div class="rail-icon"><el-icon><Collection /></el-icon></div>
+      <NButton quaternary circle class="rail-button expand" title="展开指令面板" @click="emit('update:collapsed', false)">
+        <template #icon><NIcon><ArrowLeft /></NIcon></template>
+      </NButton>
+      <div class="rail-icon"><NIcon><Library /></NIcon></div>
       <div class="rail-text">快捷指令</div>
-      <span class="rail-count">{{ commands.length }}</span>
+      <span class="rail-count mono">{{ commands.length }}</span>
       <div class="rail-spacer" />
-      <button type="button" class="rail-button mini" title="刷新指令" @click="load">
-        <el-icon><RefreshRight /></el-icon>
-      </button>
+      <NButton quaternary circle class="rail-button" title="刷新指令" @click="load">
+        <template #icon><NIcon><RefreshCw /></NIcon></template>
+      </NButton>
     </div>
 
     <template v-else>
       <header class="sidebar-header">
         <div class="sidebar-title">
-          <span class="sidebar-mark"><el-icon><Collection /></el-icon></span>
+          <span class="sidebar-mark"><NIcon><Library /></NIcon></span>
           <div>
             <h3>快捷指令</h3>
             <p>{{ scope === 'personal' ? '个人指令库' : '共享指令库' }} · {{ filteredCommands.length }}</p>
           </div>
         </div>
-        <button type="button" class="collapse-button" title="收起面板" @click="emit('update:collapsed', true)">
-          <el-icon><ArrowRight /></el-icon>
-        </button>
+        <NButton quaternary circle size="small" title="收起面板" @click="emit('update:collapsed', true)">
+          <template #icon><NIcon><ArrowRight /></NIcon></template>
+        </NButton>
       </header>
 
       <div class="sidebar-controls">
         <div class="scope-row">
-          <span class="control-label">指令库</span>
-          <el-select v-model="scope" size="small" class="scope-select">
-            <el-option label="个人库" value="personal" />
-            <el-option label="共享库" value="shared" />
-          </el-select>
-        </div>
-
-        <div class="os-row">
-          <span class="control-label">当前系统</span>
-          <button
-            type="button"
-            class="os-chip"
-            :class="{ manual: manualFilter, unknown: !effectiveOS, open: filterOpen }"
-            @click="toggleFilter"
-          >
-            <el-icon><Cpu /></el-icon>
-            <span>{{ filterLabel }}</span>
-            <span v-if="manualFilter" class="manual-badge">手动</span>
-          </button>
-        </div>
-
-        <Transition name="os-filter">
-          <div v-if="filterOpen" class="os-filter-panel">
-            <div class="filter-panel-head">
-              <div>
-                <strong>临时切换过滤条件</strong>
-                <p>仅影响当前面板，不修改主机记录。</p>
+          <NSelect v-model:value="scope" size="small" class="scope-select" :options="scopeOptions" />
+          <NPopover v-model:show="filterOpen" trigger="click" placement="bottom-start" :show-arrow="false" style="max-width: 280px">
+            <template #trigger>
+              <button type="button" class="os-trigger" :class="{ manual: manualFilter, open: filterOpen }" @click="toggleFilter">
+                <NTag size="small" :bordered="false" :type="manualFilter ? 'info' : 'default'">
+                  <template #icon><NIcon><Cpu /></NIcon></template>
+                  <span class="os-label">{{ filterLabel }}</span>
+                  <span v-if="manualFilter" class="manual-badge">手动</span>
+                </NTag>
+              </button>
+            </template>
+            <div class="os-filter-panel">
+              <div class="filter-panel-head">
+                <div>
+                  <strong>临时切换过滤条件</strong>
+                  <p>仅影响当前面板，不修改主机记录。</p>
+                </div>
+                <NButton quaternary circle size="tiny" aria-label="关闭过滤" @click="filterOpen = false">
+                  <template #icon><NIcon><X /></NIcon></template>
+                </NButton>
               </div>
-              <button type="button" class="filter-close" @click="filterOpen = false">×</button>
+              <div class="filter-line">
+                <label>
+                  <span>系统</span>
+                  <NSelect v-model:value="draftOS" size="small" filterable tag clearable :options="osOptions" placeholder="全部系统" />
+                </label>
+                <label>
+                  <span>版本</span>
+                  <NSelect v-model:value="draftVersion" size="small" filterable tag clearable :disabled="!draftOS" :options="versionOptions" placeholder="全部版本" />
+                </label>
+              </div>
+              <div class="filter-panel-actions">
+                <NButton size="small" quaternary @click="resetFilter">跟随探测</NButton>
+                <NButton size="small" type="primary" @click="applyFilter">应用过滤</NButton>
+              </div>
             </div>
-            <div class="filter-line">
-              <label>
-                <span>系统</span>
-                <el-select
-                  v-model="draftOS"
-                  size="small"
-                  filterable
-                  allow-create
-                  clearable
-                  default-first-option
-                  placeholder="全部系统"
-                >
-                  <el-option v-for="os in osPresets" :key="os.name" :label="os.label" :value="os.name" />
-                </el-select>
-              </label>
-              <label>
-                <span>版本</span>
-                <el-select
-                  v-model="draftVersion"
-                  size="small"
-                  filterable
-                  allow-create
-                  clearable
-                  default-first-option
-                  placeholder="全部版本"
-                  :disabled="!draftOS"
-                >
-                  <el-option
-                    v-for="version in draftVersions"
-                    :key="version"
-                    :label="version === '*' ? '全部版本' : version"
-                    :value="version"
-                  />
-                </el-select>
-              </label>
-            </div>
-            <div class="filter-panel-actions">
-              <el-button size="small" text @click="resetFilter">跟随探测</el-button>
-              <el-button size="small" type="primary" @click="applyFilter">应用过滤</el-button>
-            </div>
+          </NPopover>
+        </div>
+
+        <NInput v-model:value="search" size="small" class="command-search" placeholder="搜索名称或命令内容" clearable>
+          <template #prefix><NIcon><Search /></NIcon></template>
+        </NInput>
+      </div>
+
+      <NScrollbar class="sidebar-list">
+        <div class="sidebar-list-content">
+          <div v-if="loading" class="sidebar-loading">
+            <span class="loading-dots"><i /><i /><i /></span>
+            正在匹配系统指令…
           </div>
-        </Transition>
 
-        <el-input
-          v-model="search"
-          size="small"
-          class="command-search"
-          placeholder="搜索名称或命令内容"
-          clearable
-          :prefix-icon="Search"
-        />
-      </div>
+          <div v-else-if="errorMessage" class="sidebar-error">
+            <p>{{ errorMessage }}</p>
+            <NButton size="small" quaternary @click="load">重试</NButton>
+          </div>
 
-      <div class="sidebar-list">
-        <div v-if="loading" class="sidebar-loading">
-          <span class="loading-dots"><i /><i /><i /></span>
-          正在匹配系统指令…
+          <div v-else-if="!filteredCommands.length" class="sidebar-empty">
+            <div class="empty-prompt mono">&gt;_</div>
+            <strong>{{ search ? '没有匹配的指令' : '暂无可用指令' }}</strong>
+            <p>
+              {{
+                search
+                  ? '换个关键词试试。'
+                  : effectiveOS
+                    ? `没有适配 ${filterLabel} 的${scope === 'personal' ? '个人' : '共享'}指令。`
+                    : '连接主机并等待系统探测完成，或前往指令库添加。'
+              }}
+            </p>
+          </div>
+
+          <div v-else class="command-items">
+            <button
+              v-for="command in filteredCommands"
+              :key="command.id"
+              type="button"
+              class="command-item"
+              :class="{ selected: selectedId === command.id }"
+              @click="chooseCommand(command)"
+            >
+              <div class="item-top">
+                <span class="item-icon" :class="{ shared: scope === 'shared' }">
+                  <NIcon><component :is="scope === 'shared' ? Share2 : UserRound" /></NIcon>
+                </span>
+                <span class="item-title">{{ command.title }}</span>
+                <NIcon v-if="selectedId === command.id" class="item-check"><Check /></NIcon>
+              </div>
+              <NTooltip placement="left" :delay="550" class="command-tooltip">
+                <template #trigger><code class="item-preview mono">{{ command.content }}</code></template>
+                <span class="mono tooltip-content">{{ command.content }}</span>
+              </NTooltip>
+              <div class="item-meta">
+                <span v-if="command.description" class="item-desc">{{ command.description }}</span>
+                <span class="item-targets">{{ command.targets.length }} 个适配项</span>
+              </div>
+            </button>
+          </div>
         </div>
-
-        <div v-else-if="errorMessage" class="sidebar-error">
-          <p>{{ errorMessage }}</p>
-          <el-button size="small" text @click="load">重试</el-button>
-        </div>
-
-        <div v-else-if="!filteredCommands.length" class="sidebar-empty">
-          <div class="empty-prompt">&gt;_</div>
-          <strong>{{ search ? '没有匹配的指令' : '暂无可用指令' }}</strong>
-          <p>
-            {{
-              search
-                ? '换个关键词试试。'
-                : effectiveOS
-                  ? `没有适配 ${filterLabel} 的${scope === 'personal' ? '个人' : '共享'}指令。`
-                  : '连接主机并等待系统探测完成，或前往指令库添加。'
-            }}
-          </p>
-        </div>
-
-        <div v-else class="command-items">
-          <button
-            v-for="command in filteredCommands"
-            :key="command.id"
-            type="button"
-            class="command-item"
-            :class="{ selected: selectedId === command.id }"
-            @click="chooseCommand(command)"
-          >
-            <div class="item-top">
-              <span class="item-icon" :class="{ shared: scope === 'shared' }">
-                <el-icon><component :is="scope === 'shared' ? Share : User" /></el-icon>
-              </span>
-              <span class="item-title">{{ command.title }}</span>
-              <span class="item-check">
-                <span v-if="selectedId === command.id">✓</span>
-              </span>
-            </div>
-            <el-tooltip :content="command.content" placement="left" :show-after="550" popper-class="command-tooltip">
-              <code class="item-preview">{{ command.content }}</code>
-            </el-tooltip>
-            <div class="item-meta">
-              <span v-if="command.description" class="item-desc">{{ command.description }}</span>
-              <span class="item-targets">{{ command.targets.length }} 个适配项</span>
-            </div>
-          </button>
-        </div>
-      </div>
+      </NScrollbar>
 
       <div v-if="selectedCommand" class="selected-dock">
         <div class="dock-head">
           <span><i /> 已选指令</span>
           <strong>{{ selectedCommand.title }}</strong>
         </div>
-        <pre class="dock-preview">{{ selectedCommand.content }}</pre>
+        <pre class="dock-preview mono">{{ selectedCommand.content }}</pre>
         <div class="dock-targets">
-          <span v-for="target in selectedCommand.targets.slice(0, 3)" :key="`${target.os_name}-${target.os_version}`">
+          <NTag v-for="target in selectedCommand.targets.slice(0, 3)" :key="`${target.os_name}-${target.os_version}`" size="tiny" :bordered="false">
             {{ targetLabel(target.os_name, target.os_version) }}
-          </span>
-          <span v-if="selectedCommand.targets.length > 3">+{{ selectedCommand.targets.length - 3 }}</span>
+          </NTag>
+          <NTag v-if="selectedCommand.targets.length > 3" size="tiny" :bordered="false">+{{ selectedCommand.targets.length - 3 }}</NTag>
         </div>
-        <el-checkbox v-model="nohup" class="nohup-toggle">
-          后台防断连执行 (nohup)
-          <span>任务脱离终端运行，输出写入 /tmp/ac_task_*.log</span>
-        </el-checkbox>
-        <el-button type="primary" class="execute-button" :loading="executing" :icon="VideoPlay" @click="executeSelected">
+        <NCheckbox v-model:checked="nohup" class="nohup-toggle">
+          <span class="nohup-copy">后台防断连执行 (nohup)<small>任务脱离终端运行，输出写入 /tmp/ac_task_*.log</small></span>
+        </NCheckbox>
+        <NButton type="primary" size="small" block class="execute-button" :loading="executing" @click="executeSelected">
+          <template #icon><NIcon><Play /></NIcon></template>
           在终端中执行
-        </el-button>
+        </NButton>
       </div>
 
       <CommandParamsDialog
@@ -422,707 +368,98 @@ defineExpose({ refresh: load })
 </template>
 
 <style scoped>
+.mono { font-family: var(--font-mono, monospace); }
 .command-sidebar {
   position: relative;
-  min-width: 46px;
-  max-width: 430px;
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
-  transition: width 0.18s ease;
-}
-
-.command-sidebar.collapsed {
-  min-width: 46px;
-  transition: width 0.18s ease;
-}
-
-.resize-handle {
-  position: absolute;
-  z-index: 6;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 5px;
-  cursor: col-resize;
-}
-
-.resize-handle::after {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 44%;
-  width: 1px;
-  height: 54px;
-  background: #e5edf2;
-  transition: background 0.15s ease;
-}
-
-.resize-handle:hover::after {
-  background: #9ad8cc;
-}
-
-.sidebar-header {
-  height: 60px;
-  flex: 0 0 60px;
-  padding: 0 13px 0 15px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #eef3f6;
-}
-
-.sidebar-title {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.sidebar-mark {
-  width: 31px;
-  height: 31px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: #eef8f6;
-  border: 1px solid #e0f0ec;
-  color: var(--teal);
-  font-size: 14px;
-}
-
-.sidebar-title h3 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: #1d2d40;
-}
-
-.sidebar-title p {
-  margin: 3px 0 0;
-  color: #98a7b6;
-  font-size: 8.5px;
-}
-
-.collapse-button,
-.rail-button {
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #9aabba;
-  width: 25px;
-  height: 25px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.collapse-button:hover,
-.rail-button:hover {
-  background: #f2f6f8;
-  color: #536a7e;
-}
-
-.sidebar-controls {
-  padding: 12px 13px 10px;
-  border-bottom: 1px solid #f1f5f7;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.scope-row,
-.os-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.control-label {
-  flex: 0 0 52px;
-  color: #9aa8b5;
-  font-size: 9px;
-}
-
-.scope-select {
-  flex: 1;
-}
-
-.os-chip {
+  width: 100% !important;
   min-width: 0;
-  flex: 1;
-  height: 27px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid #e5ecef;
-  background: #f8fafb;
-  color: #536b7a;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 9.5px;
-  cursor: pointer;
-  overflow: hidden;
-}
-
-.os-chip span:not(.manual-badge) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.os-chip .el-icon {
-  color: #5aa294;
-  flex: 0 0 auto;
-}
-
-.os-chip:hover {
-  border-color: #cde5e0;
-  background: #f4fbf9;
-}
-
-.os-chip.manual {
-  border-color: #d8e2f4;
-  background: #f5f7fd;
-  color: #5a6f9d;
-}
-
-.os-chip.unknown {
-  color: #a2afbc;
-}
-
-.os-chip.open {
-  border-color: #b9e0d8;
-  background: #f2fbf8;
-  box-shadow: 0 0 0 3px rgba(13, 157, 136, 0.06);
-}
-
-.os-filter-panel {
-  margin-top: 2px;
-  padding: 10px;
-  border-radius: 9px;
-  border: 1px solid #dbeae6;
-  background:
-    linear-gradient(180deg, #f8fcfb, #fbfdfc);
-}
-
-.filter-panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 9px;
-}
-
-.filter-panel-head strong {
-  display: block;
-  color: #3e5e57;
-  font-size: 9.5px;
-  font-weight: 650;
-}
-
-.filter-panel-head p {
-  margin: 3px 0 0;
-  color: #94a7a1;
-  font-size: 7.5px;
-  line-height: 1.45;
-}
-
-.filter-close {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #9aada7;
-  cursor: pointer;
-  font-size: 12px;
-  line-height: 1;
-}
-
-.filter-close:hover {
-  background: #e8f2ef;
-  color: #5e8178;
-}
-
-.filter-line {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-}
-
-.filter-line label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.filter-line label > span {
-  color: #9aaaa5;
-  font-size: 7px;
-}
-
-.filter-panel-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-top: 8px;
-}
-
-.os-filter-enter-active,
-.os-filter-leave-active {
-  transition:
-    opacity 0.16s ease,
-    transform 0.16s ease;
-}
-
-.os-filter-enter-from,
-.os-filter-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-.manual-badge {
-  margin-left: auto;
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: #e8edfb;
-  color: #697fc0;
-  font-size: 7px;
-}
-
-.command-search :deep(.el-input__wrapper) {
-  height: 30px;
-  border-radius: 7px;
-  background: #f8fafb;
-  box-shadow: 0 0 0 1px #edf2f5 inset;
-}
-
-.sidebar-list {
+  max-width: none;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 6px 8px 10px;
-}
-
-.sidebar-loading {
-  padding: 35px 10px;
-  text-align: center;
-  color: #9babb8;
-  font-size: 9.5px;
-}
-
-.loading-dots {
-  display: flex;
-  justify-content: center;
-  gap: 3px;
-  margin-bottom: 10px;
-}
-
-.loading-dots i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #6fcabc;
-  animation: pulse 1s ease-in-out infinite;
-}
-
-.loading-dots i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.loading-dots i:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  50% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
-}
-
-.sidebar-error {
-  padding: 26px 10px;
-  text-align: center;
-  color: #b05b62;
-  font-size: 9.5px;
-}
-
-.sidebar-error p {
-  margin: 0 0 6px;
-  line-height: 1.7;
-}
-
-.sidebar-empty {
-  padding: 42px 14px;
-  text-align: center;
-}
-
-.empty-prompt {
-  margin-bottom: 12px;
-  color: #b8d7d1;
-  font-family: var(--font-mono);
-  font-size: 19px;
-}
-
-.sidebar-empty strong {
-  display: block;
-  color: #728596;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.sidebar-empty p {
-  margin: 7px auto 0;
-  max-width: 190px;
-  color: #a5b1bd;
-  font-size: 9px;
-  line-height: 1.65;
-}
-
-.command-items {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-.command-item {
-  width: 100%;
-  padding: 9px 9px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.command-item:hover {
-  background: #f8fbfa;
-  border-color: #edf3f1;
-}
-
-.command-item.selected {
-  background: #f2faf8;
-  border-color: #bde5dc;
-  box-shadow: inset 2px 0 var(--teal);
-}
-
-.item-top {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.item-icon {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  background: #f0f6f5;
-  color: #5b9e91;
-  font-size: 9px;
-}
-
-.item-icon.shared {
-  background: #f0f3fb;
-  color: #657bc2;
-}
-
-.item-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #36495c;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.command-item.selected .item-title {
-  color: #0c7463;
-}
-
-.item-check {
-  flex: 0 0 14px;
-  text-align: right;
-  color: var(--teal);
-  font-size: 9px;
-  font-weight: 700;
-}
-
-.item-preview {
-  display: block;
-  margin-top: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #8195a4;
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  line-height: 1.45;
-}
-
-.command-item.selected .item-preview {
-  color: #53756e;
-}
-
-.item-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 5px;
-}
-
-.item-desc {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #a9b4be;
-  font-size: 8px;
-}
-
-.item-targets {
-  margin-left: auto;
-  flex: 0 0 auto;
-  color: #b0bdc7;
-  font-size: 7.5px;
-}
-
-.selected-dock {
-  flex: 0 0 auto;
-  margin: 0 8px 8px;
-  padding: 10px;
-  border-radius: 9px;
-  border: 1px solid #d6ebe6;
-  background:
-    linear-gradient(180deg, #f6fcfa, #fbfdfc);
-  box-shadow: 0 -8px 24px rgba(20, 60, 55, 0.025);
-}
-
-.dock-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 7px;
-}
-
-.dock-head > span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: #7ca39a;
-  font-size: 7.5px;
-  white-space: nowrap;
-}
-
-.dock-head i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--teal);
-}
-
-.dock-head strong {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #2a5d54;
-  font-size: 9.5px;
-  font-weight: 650;
-}
-
-.dock-preview {
-  margin: 0;
-  max-height: 86px;
-  overflow: auto;
-  padding: 7px 8px;
+  color: var(--ac-text);
+  background: var(--ac-panel);
+  border: 1px solid var(--ac-border);
   border-radius: 6px;
-  background: #0c1d28;
-  color: #a7d2ca;
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.dock-targets {
-  display: flex;
-  gap: 4px;
-  margin-top: 6px;
   overflow: hidden;
 }
-
-.dock-targets span {
-  flex: 0 0 auto;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: #edf6f4;
-  color: #6f9189;
-  font-size: 7px;
-}
-
-.nohup-toggle {
-  margin: 7px 0 0;
-}
-
-.nohup-toggle :deep(.el-checkbox__label) {
-  color: #778c97;
-  font-size: 8.5px;
-}
-
-.nohup-toggle :deep(.el-checkbox__label span) {
-  display: block;
-  margin-top: 2px;
-  color: #a1aeb8;
-  font-size: 7px;
-}
-
-.execute-button {
-  width: 100%;
-  height: 30px;
-  margin-top: 8px;
-  font-size: 9.5px;
-  border-radius: 7px;
-}
-
-.sidebar-footer {
-  height: 30px;
-  flex: 0 0 30px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid #f0f4f6;
-  color: #a5b1bc;
-  font-size: 7.5px;
-}
-
-.footer-system {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.footer-hint {
-  flex: 0 0 auto;
-}
-
-.collapsed-rail {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 10px 0;
-  background: linear-gradient(180deg, #fbfdfc, #f6faf9);
-}
-
-.rail-button.expand {
-  background: #eef7f5;
-  color: var(--teal);
-  margin-bottom: 16px;
-}
-
-.rail-button.mini {
-  width: 26px;
-  height: 26px;
-}
-
-.rail-icon {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  background: #fff;
-  border: 1px solid #e2efec;
-  color: var(--teal);
-  font-size: 13px;
-  box-shadow: 0 2px 6px rgba(14, 62, 55, 0.04);
-}
-
-.rail-text {
-  margin-top: 11px;
-  writing-mode: vertical-rl;
-  color: #7f958f;
-  font-size: 9px;
-  letter-spacing: 0.12em;
-}
-
-.rail-count {
-  margin-top: 10px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: 5px;
-  background: #e8f6f3;
-  color: #1f8f7d;
-  font-family: var(--font-mono);
-  font-size: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.rail-spacer {
-  flex: 1;
-}
-
+.command-sidebar.collapsed { min-width: 46px; max-width: 46px; }
+/* Resizing is owned by the parent NSplit; the legacy handle is not rendered. */
+.resize-handle { position: absolute; z-index: 6; inset: 0 auto 0 0; width: 5px; cursor: col-resize; }
+.resize-handle::after { content: ''; position: absolute; left: 2px; top: 44%; width: 1px; height: 54px; background: var(--ac-border); }
+.resize-handle:hover::after { background: var(--ac-primary); }
+.sidebar-header { height: 60px; flex: 0 0 60px; padding: 0 13px 0 15px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ac-border-soft); }
+.sidebar-title { display: flex; align-items: center; gap: 9px; }
+.sidebar-mark { width: 31px; height: 31px; display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--ac-panel-raised); border: 1px solid var(--ac-border); color: var(--ac-primary); }
+.sidebar-title h3 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--ac-text); }
+.sidebar-title p { margin: 3px 0 0; color: var(--ac-text-muted); font-size: 8.5px; }
+.sidebar-controls { padding: 12px 13px 10px; border-bottom: 1px solid var(--ac-border-soft); display: flex; flex-direction: column; gap: 9px; }
+.scope-row { display: flex; align-items: center; gap: 8px; }
+.scope-select { width: 96px; flex: 0 0 96px; }
+.os-trigger { min-width: 0; flex: 1; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.os-trigger :deep(.n-tag) { width: 100%; max-width: 100%; }
+.os-trigger :deep(.n-tag__content) { min-width: 0; display: flex; align-items: center; }
+.os-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manual-badge { margin-left: auto; padding-left: 5px; flex: 0 0 auto; font-size: 8px; }
+.os-trigger.manual :deep(.n-tag), .os-trigger.open :deep(.n-tag) { color: var(--ac-primary); }
+.filter-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; margin-bottom: 9px; }
+.filter-panel-head strong { color: var(--ac-text); font-size: 11px; }
+.filter-panel-head p { margin: 3px 0 0; color: var(--ac-text-muted); font-size: 9px; }
+.filter-line { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.filter-line label { display: flex; flex-direction: column; gap: 4px; }
+.filter-line label > span { color: var(--ac-text-muted); font-size: 9px; }
+.filter-panel-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 10px; }
+.sidebar-list { flex: 1; min-height: 0; }
+.sidebar-list-content { padding: 6px 8px 10px; }
+.sidebar-loading, .sidebar-error { padding: 35px 10px; text-align: center; color: var(--ac-text-muted); font-size: 10px; }
+.sidebar-error { color: var(--ac-error); }
+.sidebar-error p { margin: 0 0 6px; line-height: 1.7; }
+.loading-dots { display: flex; justify-content: center; gap: 3px; margin-bottom: 10px; }
+.loading-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--ac-primary); animation: pulse 1s ease-in-out infinite; }
+.loading-dots i:nth-child(2) { animation-delay: .15s; }
+.loading-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes pulse { 50% { opacity: .3; transform: translateY(-2px); } }
+.sidebar-empty { padding: 42px 14px; text-align: center; }
+.empty-prompt { margin-bottom: 12px; color: var(--ac-primary); font-size: 19px; }
+.sidebar-empty strong { color: var(--ac-text-secondary); font-size: 10.5px; }
+.sidebar-empty p { margin: 7px auto 0; max-width: 190px; color: var(--ac-text-muted); font-size: 9px; line-height: 1.65; }
+.command-items { display: flex; flex-direction: column; gap: 5px; }
+.command-item { width: 100%; padding: 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ac-text); text-align: left; cursor: pointer; transition: background .15s, border-color .15s; }
+.command-item:hover { background: var(--ac-hover); border-color: var(--ac-border-soft); }
+.command-item.selected { background: var(--ac-panel-raised); border-color: var(--ac-primary); }
+.item-top { display: flex; align-items: center; gap: 6px; }
+.item-icon { width: 17px; height: 17px; flex: 0 0 17px; display: inline-flex; align-items: center; justify-content: center; color: var(--ac-primary); }
+.item-icon.shared { color: var(--ac-accent); }
+.item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
+.item-check { flex: 0 0 auto; color: var(--ac-primary); }
+.item-preview { display: block; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-text-muted); font-size: 9px; line-height: 1.45; }
+.item-meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.item-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-text-muted); font-size: 8px; }
+.item-targets { margin-left: auto; flex: 0 0 auto; color: var(--ac-text-muted); font-size: 7.5px; }
+.selected-dock { flex: 0 0 auto; margin: 0 8px 8px; padding: 10px; border-radius: 9px; border: 1px solid var(--ac-border); background: var(--ac-panel-inset); }
+.dock-head { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+.dock-head > span { display: flex; align-items: center; gap: 4px; color: var(--ac-text-muted); font-size: 8px; white-space: nowrap; }
+.dock-head i { width: 4px; height: 4px; border-radius: 50%; background: var(--ac-primary); }
+.dock-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.dock-preview { margin: 0; max-height: 86px; overflow: auto; padding: 7px 8px; border-radius: 6px; background: var(--ac-terminal-bg); color: var(--ac-accent); font-size: 9px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.dock-targets { display: flex; gap: 4px; margin-top: 6px; overflow: hidden; }
+.nohup-toggle { margin-top: 8px; }
+.nohup-copy { color: var(--ac-text-secondary); font-size: 9px; }
+.nohup-copy small { display: block; margin-top: 2px; color: var(--ac-text-muted); font-size: 7px; }
+.execute-button { margin-top: 9px; }
+.sidebar-footer { height: 30px; flex: 0 0 30px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 5px; border-top: 1px solid var(--ac-border-soft); color: var(--ac-text-muted); font-size: 7.5px; }
+.footer-system { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.footer-hint { flex: 0 0 auto; }
+.collapsed-rail { height: 100%; display: flex; flex-direction: column; align-items: center; padding: 10px 0; background: var(--ac-panel-inset); }
+.rail-button.expand { margin-bottom: 16px; color: var(--ac-primary); }
+.rail-icon { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: 7px; background: var(--ac-panel); border: 1px solid var(--ac-border); color: var(--ac-primary); }
+.rail-text { margin-top: 11px; writing-mode: vertical-rl; color: var(--ac-text-secondary); font-size: 9px; letter-spacing: .12em; }
+.rail-count { margin-top: 10px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; background: var(--ac-panel-raised); color: var(--ac-primary); font-size: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.rail-spacer { flex: 1; }
+.tooltip-content { display: block; max-width: 320px; white-space: pre-wrap; word-break: break-all; font-size: 10px; line-height: 1.6; }
 @media (max-width: 900px) {
-  .command-sidebar {
-    position: absolute;
-    z-index: 25;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    box-shadow: -16px 0 40px rgba(17, 35, 57, 0.12);
-  }
-
-  .command-sidebar.collapsed {
-    position: relative;
-    top: auto;
-    right: auto;
-    bottom: auto;
-    width: 42px !important;
-    min-width: 42px;
-    flex: 0 0 42px;
-    box-shadow: var(--shadow-sm);
-  }
-}
-</style>
-
-<style>
-.command-tooltip {
-  max-width: 320px;
-  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace !important;
-  font-size: 10px !important;
-  line-height: 1.6 !important;
-  white-space: pre-wrap;
-  word-break: break-all;
+  .command-sidebar { position: absolute; z-index: 25; top: 0; right: 0; bottom: 0; }
+  .command-sidebar.collapsed { position: relative; inset: auto; width: 42px !important; min-width: 42px; max-width: 42px; flex: 0 0 42px; }
 }
 </style>

@@ -25,7 +25,6 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.44.2",
-    "@element-plus/icons-vue": "^2.3.2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-web-links": "^0.12.0",
@@ -33,8 +32,9 @@
     "axios": "^1.21.1",
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.0",
-    "element-plus": "^2.14.9",
+    "lucide-vue-next": "^0.577.0",
     "markdown-it": "^14.3.3",
+    "naive-ui": "^2.45.3",
     "pinia": "^3.0.4",
     "vue": "^3.5.46",
     "vue-router": "^4.6.5"

@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { NButton, NButtonGroup, NSelect, NSplit, NTooltip } from 'naive-ui'
 import {
-  Collection,
+  BookOpen,
+  Columns2,
   Files,
-  FullScreen,
-  Grid,
-  Monitor,
-  Operation,
-  Promotion,
-  RefreshRight,
-  Setting,
-} from '@element-plus/icons-vue'
+  Fullscreen as FullScreen,
+  RadioTower,
+  RefreshCw,
+  Rows2,
+  Settings2,
+  SquareTerminal,
+} from 'lucide-vue-next'
 import { useTabsStore, type WorkspaceTab } from '@/stores/tabs'
 import { hostsApi } from '@/api/hosts'
 import { displayHost } from '@/utils/format'
@@ -113,6 +114,7 @@ const connectionLabel = computed(() => {
 })
 
 const visiblePaneIDs = computed<PaneID[]>(() => (isSplit.value ? ['a', 'b'] : ['a']))
+const paneHostOptions = computed(() => hostOptions.value.map((host) => ({ label: host.name, value: host.id })))
 
 watch(
   () => props.tab.mode,
@@ -316,32 +318,20 @@ function openTerminalAt(path: string) {
     <header class="session-toolbar">
       <div class="mode-switch">
         <button type="button" :class="{ active: mode === 'terminal' }" @click="setMode('terminal')">
-          <el-icon><Monitor /></el-icon>
+          <SquareTerminal :size="14" />
           <span>终端</span>
         </button>
         <button type="button" :class="{ active: mode === 'sftp' }" @click="setMode('sftp')">
-          <el-icon><Files /></el-icon>
+          <Files :size="14" />
           <span>SFTP</span>
         </button>
       </div>
 
-      <div v-if="mode === 'terminal'" class="layout-switch">
-        <el-tooltip content="单屏" placement="bottom" :show-after="300">
-          <button type="button" :class="{ active: layout === 'single' }" @click="setLayout('single')">
-            <el-icon><FullScreen /></el-icon>
-          </button>
-        </el-tooltip>
-        <el-tooltip content="左右分屏" placement="bottom" :show-after="300">
-          <button type="button" :class="{ active: layout === 'horizontal' }" @click="setLayout('horizontal')">
-            <el-icon><Grid /></el-icon>
-          </button>
-        </el-tooltip>
-        <el-tooltip content="上下分屏" placement="bottom" :show-after="300">
-          <button type="button" :class="{ active: layout === 'vertical' }" @click="setLayout('vertical')">
-            <el-icon><Operation /></el-icon>
-          </button>
-        </el-tooltip>
-      </div>
+      <NButtonGroup v-if="mode === 'terminal'" size="small" class="layout-switch">
+        <NTooltip :delay="300"><template #trigger><NButton quaternary :type="layout === 'single' ? 'primary' : 'default'" aria-label="单屏" @click="setLayout('single')"><template #icon><FullScreen :size="14" /></template></NButton></template>单屏</NTooltip>
+        <NTooltip :delay="300"><template #trigger><NButton quaternary :type="layout === 'horizontal' ? 'primary' : 'default'" aria-label="左右分屏" @click="setLayout('horizontal')"><template #icon><Columns2 :size="14" /></template></NButton></template>左右分屏</NTooltip>
+        <NTooltip :delay="300"><template #trigger><NButton quaternary :type="layout === 'vertical' ? 'primary' : 'default'" aria-label="上下分屏" @click="setLayout('vertical')"><template #icon><Rows2 :size="14" /></template></NButton></template>上下分屏</NTooltip>
+      </NButtonGroup>
 
       <div class="session-identity">
         <span class="connection-state" :class="connectionStatus">
@@ -361,66 +351,57 @@ function openTerminalAt(path: string) {
           :class="{ active: broadcast }"
           @click="toggleBroadcast"
         >
-          <el-icon><Promotion /></el-icon>
+          <RadioTower :size="14" />
           <span>广播{{ broadcast ? '中' : '' }}</span>
         </button>
         <span v-if="osName" class="detected-os">
           <span class="os-dot" />
           {{ osName }} {{ osVersion }}
-          <el-tooltip v-if="prettyName" :content="prettyName" placement="bottom">
-            <span class="os-info">?</span>
-          </el-tooltip>
+          <NTooltip v-if="prettyName"><template #trigger><span class="os-info">?</span></template>{{ prettyName }}</NTooltip>
         </span>
-        <el-tooltip content="终端外观" placement="bottom" :show-after="300">
-          <button type="button" class="tool-button" @click="appearanceOpen = true">
-            <el-icon><Setting /></el-icon>
-          </button>
-        </el-tooltip>
-        <el-tooltip :content="mode === 'terminal' ? (sidebarCollapsed ? '展开指令面板' : '收起指令面板') : 'SFTP 模式'" placement="bottom">
-          <button
-            type="button"
-            class="tool-button"
-            :class="{ on: sidebarVisible && !sidebarCollapsed }"
-            :disabled="!sidebarVisible"
-            @click="toggleSidebar"
-          >
-            <el-icon><Collection /></el-icon>
-          </button>
-        </el-tooltip>
-        <el-tooltip content="刷新当前视图" placement="bottom">
-          <button type="button" class="tool-button" @click="refreshTerminal">
-            <el-icon><RefreshRight /></el-icon>
-          </button>
-        </el-tooltip>
+        <NTooltip :delay="300"><template #trigger><NButton quaternary circle size="small" class="tool-button" aria-label="终端外观" @click="appearanceOpen = true"><template #icon><Settings2 :size="15" /></template></NButton></template>终端外观</NTooltip>
+        <NTooltip><template #trigger><NButton quaternary circle size="small" class="tool-button" :class="{ on: sidebarVisible && !sidebarCollapsed }" :disabled="!sidebarVisible" aria-label="指令面板" @click="toggleSidebar"><template #icon><BookOpen :size="15" /></template></NButton></template>{{ mode === 'terminal' ? (sidebarCollapsed ? '展开指令面板' : '收起指令面板') : 'SFTP 模式' }}</NTooltip>
+        <NTooltip><template #trigger><NButton quaternary circle size="small" class="tool-button" aria-label="刷新当前视图" @click="refreshTerminal"><template #icon><RefreshCw :size="15" /></template></NButton></template>刷新当前视图</NTooltip>
       </div>
     </header>
 
     <div class="session-body">
-      <div class="primary-pane">
-        <div v-show="mode === 'terminal'" class="terminal-layout" :class="layout">
-          <div
+      <NSplit
+        direction="horizontal"
+        :default-size="sidebarCollapsed ? 1 : 0.76"
+        :watch-props="['defaultSize']"
+        :max="sidebarCollapsed ? 1 : 0.9"
+        :min="sidebarCollapsed ? 1 : 0.45"
+        :disabled="sidebarCollapsed"
+        style="flex: 1; min-height: 0"
+        @update:size="fitVisibleTerminals"
+      >
+        <template #1>
+          <div class="primary-pane">
+        <NSplit
+          v-if="mode === 'terminal'"
+          :direction="layout === 'vertical' ? 'vertical' : 'horizontal'"
+          :default-size="0.5"
+          :disabled="layout === 'single'"
+          class="terminal-layout"
+          :class="layout"
+          @update:size="fitVisibleTerminals"
+        >
+          <template #1>
+            <div
             class="terminal-pane"
             :class="{ focused: focusedPane === 'a', broadcasting: broadcast && isSplit }"
             @mousedown="setFocusedPane('a')"
           >
             <div v-if="isSplit" class="pane-header">
               <span class="pane-status" :class="panes.a.link.state"><i />{{ panes.a.link.state === 'connected' ? 'LIVE' : panes.a.link.state.toUpperCase() }}</span>
-              <el-select
-                :model-value="panes.a.host.id"
+              <NSelect
+                :value="panes.a.host.id"
                 size="small"
                 class="pane-host-select"
-                @change="selectPaneHost('a', Number($event))"
-              >
-                <el-option
-                  v-for="host in hostOptions"
-                  :key="host.id"
-                  :label="host.name"
-                  :value="host.id"
-                >
-                  <span>{{ host.name }}</span>
-                  <span class="option-host mono">{{ host.username }}@{{ displayHost(host.host, host.port) }}</span>
-                </el-option>
-              </el-select>
+                :options="paneHostOptions"
+                @update:value="selectPaneHost('a', Number($event))"
+              />
               <span v-if="panes.a.osName" class="pane-os mono">{{ panes.a.osName }} {{ panes.a.osVersion }}</span>
             </div>
             <TerminalPane
@@ -441,31 +422,23 @@ function openTerminalAt(path: string) {
               @focus="setFocusedPane('a')"
             />
           </div>
+          </template>
 
-          <div
-            v-if="isSplit"
+          <template v-if="isSplit" #2>
+            <div
             class="terminal-pane"
             :class="{ focused: focusedPane === 'b', broadcasting: broadcast }"
             @mousedown="setFocusedPane('b')"
           >
             <div class="pane-header">
               <span class="pane-status" :class="panes.b.link.state"><i />{{ panes.b.link.state === 'connected' ? 'LIVE' : panes.b.link.state.toUpperCase() }}</span>
-              <el-select
-                :model-value="panes.b.host.id"
+              <NSelect
+                :value="panes.b.host.id"
                 size="small"
                 class="pane-host-select"
-                @change="selectPaneHost('b', Number($event))"
-              >
-                <el-option
-                  v-for="host in hostOptions"
-                  :key="host.id"
-                  :label="host.name"
-                  :value="host.id"
-                >
-                  <span>{{ host.name }}</span>
-                  <span class="option-host mono">{{ host.username }}@{{ displayHost(host.host, host.port) }}</span>
-                </el-option>
-              </el-select>
+                :options="paneHostOptions"
+                @update:value="selectPaneHost('b', Number($event))"
+              />
               <span v-if="panes.b.osName" class="pane-os mono">{{ panes.b.osName }} {{ panes.b.osVersion }}</span>
             </div>
             <TerminalPane
@@ -481,8 +454,9 @@ function openTerminalAt(path: string) {
               @session-meta="handleSessionMeta('b', $event)"
               @focus="setFocusedPane('b')"
             />
-          </div>
-        </div>
+            </div>
+          </template>
+        </NSplit>
 
         <SftpPane
           v-show="mode === 'sftp'"
@@ -492,17 +466,20 @@ function openTerminalAt(path: string) {
           :visible="sftpVisible"
           @open-terminal="openTerminalAt"
         />
-      </div>
-
-      <CommandSidebar
-        v-if="sidebarVisible"
-        :os-name="osName"
-        :os-version="osVersion"
-        :pretty-name="prettyName"
-        :collapsed="sidebarCollapsed"
-        @update:collapsed="sidebarCollapsed = $event"
-        @execute="executeCommand"
-      />
+          </div>
+        </template>
+        <template #2>
+          <CommandSidebar
+            v-if="sidebarVisible"
+            :os-name="osName"
+            :os-version="osVersion"
+            :pretty-name="prettyName"
+            :collapsed="sidebarCollapsed"
+            @update:collapsed="sidebarCollapsed = $event"
+            @execute="executeCommand"
+          />
+        </template>
+      </NSplit>
     </div>
 
     <TerminalAppearanceDialog v-model="appearanceOpen" />
@@ -511,485 +488,69 @@ function openTerminalAt(path: string) {
 
 
 <style scoped>
-.session-pane {
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.session-toolbar {
-  height: 46px;
-  flex: 0 0 46px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 0 3px 0 4px;
-  min-width: 0;
-}
-
-.mode-switch {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 8px;
-  background: #e9eff4;
-  border: 1px solid #e0e8ef;
-}
-
-.mode-switch button {
-  height: 28px;
-  padding: 0 11px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #718497;
-  font-size: 10.5px;
-  font-weight: 550;
-  cursor: pointer;
-}
-
-.mode-switch button.active {
-  color: #1b6156;
-  background: #fff;
-  box-shadow: 0 2px 6px rgba(17, 44, 66, 0.08);
-}
-
-.mode-switch .el-icon {
-  font-size: 12px;
-}
-
-.session-identity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.connection-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #9babb8;
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.09em;
-}
-
-.connection-state i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #c1cbd4;
-}
-
-.connection-state.connected {
-  color: #269b85;
-}
-
-.connection-state.connected i {
-  background: #25b69a;
-  box-shadow: 0 0 0 2px rgba(37, 182, 154, 0.1);
-}
-
-.connection-state.connecting {
-  color: #b08b43;
-}
-
-.connection-state.connecting i {
-  background: #d5a246;
-  animation: pulse 1s ease-in-out infinite;
-}
-
-.connection-state.failed {
-  color: #bf5860;
-}
-
-.connection-state.failed i {
-  background: #d8626b;
-}
-
-.connection-state.reconnecting {
-  color: #b08b43;
-}
-
-.connection-state.reconnecting i {
-  background: #d5a246;
-  animation: pulse 1s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
-.identity-divider {
-  width: 1px;
-  height: 11px;
-  background: #dbe4eb;
-}
-
-.identity-host {
-  color: #43586d;
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.identity-endpoint {
-  color: #96a5b4;
-  font-size: 8.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.layout-switch {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 2px;
-  border: 1px solid #e2eaf0;
-  border-radius: 7px;
-  background: #f8fafb;
-}
-
-.layout-switch button {
-  width: 25px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #8294a5;
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.layout-switch button:hover {
-  background: #eef5f3;
-  color: var(--teal);
-}
-
-.layout-switch button.active {
-  background: #fff;
-  color: #168c78;
-  box-shadow: 0 1px 4px rgba(18, 45, 66, 0.08);
-}
-
-.broadcast-button {
-  height: 27px;
-  padding: 0 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid #e6ddc9;
-  border-radius: 6px;
-  background: #fdfbf6;
-  color: #927b51;
-  font-size: 8.5px;
-  cursor: pointer;
-}
-
-.broadcast-button:hover {
-  border-color: #e4c78f;
-  background: #fcf7eb;
-}
-
-.broadcast-button.active {
-  border-color: #dfb968;
-  background: #fbf1d8;
-  color: #9b6e16;
-  box-shadow: 0 0 0 3px rgba(217, 168, 71, 0.08);
-}
-
-.detected-os {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 25px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: #edf7f5;
-  border: 1px solid #dfefeb;
-  color: #4e7d73;
-  font-family: var(--font-mono);
-  font-size: 8px;
-  white-space: nowrap;
-}
-
-.os-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #2bb79c;
-}
-
-.os-info {
-  width: 12px;
-  height: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: #d8ebe7;
-  color: #5f8b81;
-  font-size: 7px;
-  cursor: help;
-}
-
-.tool-button {
-  width: 29px;
-  height: 29px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #dfe7ee;
-  border-radius: 7px;
-  background: #fff;
-  color: #7e91a3;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.tool-button:hover {
-  color: var(--teal);
-  border-color: #cbe4df;
-  background: #f8fcfb;
-}
-
-.tool-button.on {
-  color: var(--teal);
-  border-color: #cfe8e2;
-  background: #f4fbf9;
-}
-
-.tool-button:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.session-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  gap: 9px;
-  position: relative;
-}
-
-.primary-pane {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.primary-pane > :deep(*) {
-  flex: 1;
-  min-height: 0;
-}
-
-.terminal-layout {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.terminal-layout.single {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.terminal-layout.horizontal {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-.terminal-layout.vertical {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-.terminal-pane {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border-radius: 12px;
-}
-
-.terminal-pane > :deep(.terminal-shell) {
-  flex: 1;
-  min-height: 0;
-}
-
-.pane-header {
-  height: 29px;
-  flex: 0 0 29px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 6px;
-  border: 1px solid #e2eaf0;
-  border-radius: 8px;
-  background: #fbfcfd;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.terminal-pane.focused .pane-header {
-  border-color: #b8ded7;
-  background: #f6fbf9;
-}
-
-.terminal-pane.broadcasting .pane-header {
-  border-color: #e5c580;
-  background: #fdf8ec;
-}
-
-.pane-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-  color: #9aa9b6;
-  font-family: var(--font-mono);
-  font-size: 6.5px;
-  letter-spacing: 0.04em;
-}
-
-.pane-status i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #c4ced7;
-}
-
-.pane-status.connected {
-  color: #278f7c;
-}
-
-.pane-status.connected i {
-  background: #28b69b;
-  box-shadow: 0 0 0 2px rgba(40, 182, 155, 0.1);
-}
-
-.pane-status.connecting {
-  color: #a88645;
-}
-
-.pane-status.connecting i {
-  background: #d6aa58;
-}
-
-.pane-status.failed {
-  color: #bd5e66;
-}
-
-.pane-status.failed i {
-  background: #d86b73;
-}
-
-.pane-status.reconnecting {
-  color: #ad8642;
-}
-
-.pane-status.reconnecting i {
-  background: #d7a74e;
-  animation: pulse 1s ease-in-out infinite;
-}
-
-.pane-host-select {
-  width: 150px;
-}
-
-.pane-host-select :deep(.el-select__wrapper) {
-  min-height: 23px;
-  padding: 2px 7px;
-  background: #fff;
-  box-shadow: 0 0 0 1px #e4ebf0 inset;
-  font-size: 9px;
-}
-
-.pane-os {
-  margin-left: auto;
-  padding-right: 4px;
-  color: #7da198;
-  font-size: 7px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.option-host {
-  float: right;
-  margin-left: 12px;
-  color: #a4b1bc;
-  font-size: 8px;
-}
-
+.session-pane { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.session-toolbar { height: 36px; flex: 0 0 36px; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--ac-panel-inset); border: 1px solid var(--ac-border); }
+.mode-switch button { height: 26px; padding: 0 9px; display: flex; align-items: center; gap: 5px; border: 0; border-radius: 4px; background: transparent; color: var(--ac-text-secondary); font-size: 11px; cursor: pointer; }
+.mode-switch button.active { color: var(--ac-primary); background: var(--ac-panel-raised); }
+.session-identity { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.connection-state { display: inline-flex; align-items: center; gap: 4px; color: var(--ac-text-muted); font-family: var(--font-mono); font-size: 9px; }
+.connection-state i { width: 5px; height: 5px; border-radius: 50%; background: var(--ac-text-muted); }
+.connection-state.connected { color: var(--ac-success); }
+.connection-state.connected i { background: var(--ac-success); }
+.connection-state.connecting, .connection-state.reconnecting { color: var(--ac-warning); }
+.connection-state.connecting i, .connection-state.reconnecting i { background: var(--ac-warning); animation: pulse 1s infinite; }
+.connection-state.failed { color: var(--ac-error); }
+.connection-state.failed i { background: var(--ac-error); }
+@keyframes pulse { 50% { opacity: .35; } }
+.identity-divider { width: 1px; height: 11px; background: var(--ac-border); }
+.identity-host { color: var(--ac-text); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.identity-endpoint { color: var(--ac-text-muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.layout-switch { display: flex; align-items: center; }
+.broadcast-button { height: 26px; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--ac-border); border-radius: 5px; background: var(--ac-panel); color: var(--ac-text-secondary); font-size: 10px; cursor: pointer; }
+.broadcast-button.active { border-color: var(--ac-accent); color: var(--ac-accent); background: color-mix(in srgb, var(--ac-accent) 10%, var(--ac-panel)); }
+.detected-os { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border-radius: 5px; background: var(--ac-panel); border: 1px solid var(--ac-border); color: var(--ac-text-secondary); font-family: var(--font-mono); font-size: 9px; white-space: nowrap; }
+.os-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--ac-success); }
+.os-info { width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--ac-panel-raised); color: var(--ac-text-secondary); font-size: 8px; cursor: help; }
+.tool-button { color: var(--ac-text-secondary); }
+.tool-button.on { color: var(--ac-primary); }
+.session-body { flex: 1; min-height: 0; display: flex; gap: 8px; position: relative; }
+/* Outer NSplit owns the workspace/sidebar ratio; its panes (n-split-pane-1/2)
+   must stretch their children (SFTP shell, command sidebar, terminal split). */
+.session-body > :deep(.n-split) { flex: 1; min-width: 0; min-height: 0; }
+.session-body :deep(.n-split-pane-1),
+.session-body :deep(.n-split-pane-2) { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.primary-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.primary-pane > :deep(*) { flex: 1; min-height: 0; }
+.terminal-layout { flex: 1; min-height: 0; }
+.terminal-layout :deep(.n-split-pane-1),
+.terminal-layout :deep(.n-split-pane-2) { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.terminal-layout :deep(.n-split-pane-1) > .terminal-pane,
+.terminal-layout :deep(.n-split-pane-2) > .terminal-pane { flex: 1; min-height: 0; }
+.terminal-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 4px; border-radius: 6px; }
+.terminal-pane.broadcasting { outline: 2px solid var(--ac-accent); outline-offset: 1px; }
+.terminal-pane > :deep(.terminal-shell) { flex: 1; min-height: 0; }
+.pane-header { height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 6px; padding: 0 6px; border: 1px solid var(--ac-border); border-radius: 5px; background: var(--ac-panel); }
+.terminal-pane.focused .pane-header { border-color: var(--ac-primary); }
+.terminal-pane.broadcasting .pane-header { border-color: var(--ac-accent); }
+.pane-status { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--ac-text-muted); font-family: var(--font-mono); font-size: 8px; }
+.pane-status i { width: 4px; height: 4px; border-radius: 50%; background: var(--ac-text-muted); }
+.pane-status.connected { color: var(--ac-success); }
+.pane-status.connected i { background: var(--ac-success); }
+.pane-status.connecting, .pane-status.reconnecting { color: var(--ac-warning); }
+.pane-status.connecting i, .pane-status.reconnecting i { background: var(--ac-warning); }
+.pane-status.failed { color: var(--ac-error); }
+.pane-status.failed i { background: var(--ac-error); }
+.pane-host-select { width: 150px; }
+.pane-os { margin-left: auto; color: var(--ac-text-muted); font-size: 9px; white-space: nowrap; }
 @media (max-width: 760px) {
-  .session-toolbar {
-    gap: 8px;
-  }
-
-  .session-identity .identity-endpoint,
-  .detected-os,
-  .session-identity .identity-divider {
-    display: none;
-  }
-
-  .mode-switch button {
-    padding: 0 8px;
-  }
-
-  .mode-switch button span {
-    display: none;
-  }
-
-  .identity-host {
-    max-width: 100px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    display: block;
-  }
-
-  .broadcast-button span {
-    display: none;
-  }
-
-  .layout-switch button {
-    width: 22px;
-  }
-
-  .pane-os {
-    display: none;
-  }
-
-  .pane-host-select {
-    flex: 1;
-    width: auto;
-  }
+  .session-identity .identity-endpoint, .detected-os, .session-identity .identity-divider { display: none; }
+  .mode-switch button span { display: none; }
+  .pane-os { display: none; }
+  .pane-host-select { flex: 1; width: auto; }
 }
-
 @media (max-width: 900px) {
-  .terminal-layout.horizontal {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-  }
+  .session-identity .identity-endpoint { max-width: 160px; }
 }
 </style>
