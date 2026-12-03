@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"airconnector/internal/auth"
+	"airconnector/internal/config"
 	"airconnector/internal/middleware"
 	"airconnector/internal/model"
 )
@@ -21,6 +22,10 @@ type AuthHandler struct {
 	JWT     *auth.JWTManager
 	Limiter *auth.LoginLimiter
 	Tickets *auth.TicketManager
+	// AuthMode is the configured authentication mode ("single" or "multi").
+	// It is surfaced through /api/auth/mode so the UI can hide multi-user
+	// features without probing admin-only endpoints.
+	AuthMode string
 }
 
 type loginRequest struct {
@@ -101,7 +106,21 @@ func (h *AuthHandler) Me(c *gin.Context) {
 		"username":   user.Username,
 		"role":       user.Role,
 		"created_at": user.CreatedAt,
+		"auth_mode":  h.effectiveMode(),
 	})
+}
+
+func (h *AuthHandler) effectiveMode() string {
+	if h.AuthMode == "" {
+		return config.AuthModeSingle
+	}
+	return h.AuthMode
+}
+
+// AuthMode reports the configured authentication mode so the UI can hide
+// multi-user entry points in single-user deployments.
+func (h *AuthHandler) GetAuthMode(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"mode": h.effectiveMode()})
 }
 
 // IssueTicket exchanges the bearer JWT for a single-use, short-lived ticket

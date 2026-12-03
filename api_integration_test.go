@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"airconnector/internal/auth"
+	"airconnector/internal/config"
 	appcrypto "airconnector/internal/crypto"
 	"airconnector/internal/db"
 	"airconnector/internal/handler"
@@ -42,6 +43,9 @@ type apiTestEnv struct {
 	tickets *auth.TicketManager
 	tokens  map[string]string
 	users   map[string]int64
+	// wireMode rebuilds the router with a different auth mode on the same
+	// database, for mode-switching tests.
+	wireMode func(mode string) *httptest.Server
 }
 
 func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
@@ -99,6 +103,7 @@ func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
 		authHandler, userHandler, hostHandler, credentialHandler, commandHandler,
 		wsHandler, sftpHandler, adminHandler, trustedProxies,
 		&middleware.Auth{DB: database, JWT: jwtManager, Tickets: ticketManager},
+		config.AuthModeMulti,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +113,19 @@ func newAPITestEnv(t *testing.T, trustedProxies []string) *apiTestEnv {
 		t: t, db: database, router: router, server: server, cipher: cipher,
 		jwt: jwtManager, limiter: limiter, ssh: sshClient, pool: pool, hub: hub,
 		tickets: ticketManager, tokens: map[string]string{}, users: users,
+		wireMode: func(mode string) *httptest.Server {
+			modeAuth := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: limiter, Tickets: ticketManager, AuthMode: mode}
+			modeRouter, wireErr := buildRouter(
+				modeAuth, userHandler, hostHandler, credentialHandler, commandHandler,
+				wsHandler, sftpHandler, adminHandler, trustedProxies,
+				&middleware.Auth{DB: database, JWT: jwtManager, Tickets: ticketManager},
+				mode,
+			)
+			if wireErr != nil {
+				t.Fatal(wireErr)
+			}
+			return httptest.NewServer(modeRouter)
+		},
 	}
 	t.Cleanup(func() {
 		server.Close()

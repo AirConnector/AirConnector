@@ -272,3 +272,29 @@ go test -count=1 -run 'TestMultiInstance|TestPerf' ./
 AIRCONNECTOR_TEST_SSH=1 AIRCONNECTOR_TEST_SSH_PORT=2222 ... go test -run 'TestSSH|TestSFTP' ./
 AIRCONNECTOR_TEST_SSH=1 AIRCONNECTOR_TEST_SSH_PORT=3222 ... go test -run 'TestSSH|TestSFTP' ./
 ```
+
+## 8. 2026-12-03 运行模式：单用户（默认）/ 多用户
+
+### 8.1 行为定义
+
+| 模式 | `APP_AUTH_MODE` | 用户管理 API | 前端入口 | 其余能力 |
+| --- | --- | --- | --- | --- |
+| 单用户（默认） | `single` | **不存在**（404 而非 403，无信息泄露） | 导航不渲染用户管理，路由守卫直接重定向 | 全部保留：主机/凭据/指令/SFTP/终端/备份/版本 |
+| 多用户 | `multi` | 完整 `/api/users`（RequireAdmin） | 用户管理入口可见 | 同单用户 + 用户管理 |
+
+- 新端点 `GET /api/auth/mode` 与 `/api/auth/me.auth_mode` 暴露当前模式，前端登录后自适应（localStorage 缓存）。
+- 非法 `APP_AUTH_MODE` 值启动即失败（fail-fast）。
+
+### 8.2 测试
+
+| 层级 | 用例 | 结果 |
+| --- | --- | --- |
+| API 集成 | `TestSingleUserModeHidesUserManagement`：5 条用户路由全 404（含 admin 调用）；主机/凭据/指令/备份/me.auth_mode 全部正常 | PASS |
+| API 集成 | `TestMultiUserModeKeepsUserManagement`：/auth/mode=multi，用户列表与创建正常 | PASS |
+| API 集成 | `TestConfigRejectsInvalidAuthMode`：非法值 fail-fast | PASS |
+| Docker 双栈 | A=multi（/users 200），B=single（/users 404）；多实例套件 5 个隔离/越权/并发用例 + 3 个性能用例全部通过 | PASS |
+
+### 8.3 前端适配
+
+- `useAuthStore` 新增 `authMode/isSingleUser`，登录与 fetchMe 时从 `auth_mode` 同步。
+- `AppLayout` 仅在 `multi` 模式渲染用户管理入口；`router.beforeEach` 对 admin 路由在 single 模式下直接重定向。

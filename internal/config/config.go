@@ -24,7 +24,16 @@ type Config struct {
 	PTYGraceSeconds            int
 	PTYBufferKB                int
 	SSHReconnectTimeoutSeconds int
+	// AuthMode is "single" (default) or "multi". Single-user mode exposes
+	// only the administrator: user management routes are disabled and
+	// multi-user features are hidden from the API surface.
+	AuthMode string
 }
+
+const (
+	AuthModeSingle = "single"
+	AuthModeMulti  = "multi"
+)
 
 // Load reads and validates all environment configuration. It intentionally
 // fails fast when APP_MASTER_KEY is missing or malformed.
@@ -61,6 +70,14 @@ func Load() (*Config, error) {
 		return nil, errors.New("APP_SSH_RECONNECT_TIMEOUT_SECONDS must be between 1 and 86400")
 	}
 
+	authMode := strings.ToLower(strings.TrimSpace(os.Getenv("APP_AUTH_MODE")))
+	if authMode == "" {
+		authMode = AuthModeSingle
+	}
+	if authMode != AuthModeSingle && authMode != AuthModeMulti {
+		return nil, fmt.Errorf("APP_AUTH_MODE must be %q or %q", AuthModeSingle, AuthModeMulti)
+	}
+
 	cfg := &Config{
 		MasterKey:                  masterKey,
 		ListenAddr:                 envOr("APP_LISTEN_ADDR", ":8080"),
@@ -71,6 +88,7 @@ func Load() (*Config, error) {
 		PTYGraceSeconds:            ptyGrace,
 		PTYBufferKB:                ptyBufferKB,
 		SSHReconnectTimeoutSeconds: sshReconnectTimeout,
+		AuthMode:                   authMode,
 	}
 
 	if secret := strings.TrimSpace(os.Getenv("APP_JWT_SECRET")); secret != "" {

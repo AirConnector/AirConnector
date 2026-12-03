@@ -41,7 +41,8 @@ const navItems = computed(() => {
     { path: '/credentials', label: '凭据库', icon: FileKey2 },
     { path: '/commands', label: '指令库', icon: Command },
   ]
-  if (auth.isAdmin) items.push({ path: '/users', label: '用户管理', icon: Users })
+  // User management only exists in multi-user deployments.
+  if (auth.isAdmin && !auth.isSingleUser) items.push({ path: '/users', label: '用户管理', icon: Users })
   return items
 })
 

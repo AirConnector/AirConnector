@@ -72,6 +72,9 @@ router.beforeEach(async (to) => {
     }
   }
 
+  // Single-user deployments expose no user management surface at all.
+  if (to.meta.admin && auth.isSingleUser) return '/hosts'
+
   // Roles are revalidated server-side on every /users API call; refresh the
   // cached role on admin route entry so demoted or disabled admins lose the
   // UI entry point even before their token expires.

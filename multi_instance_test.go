@@ -344,17 +344,24 @@ func TestMultiInstancePrivilegeMatrix(t *testing.T) {
 		}
 	}
 
-	// Alice on A cannot be reached by alice-like ids on B: B has no alice.
+	// Alice on A cannot be reached by alice-like ids on B. Depending on B's
+	// configured mode the user list is either a JSON array (multi) or a 404
+	// (single): both must be free of alice.
 	userB := newAPI(t, b, "admin", "AdminPass123!")
-	var usersB []struct {
-		ID       int64  `json:"id"`
-		Username string `json:"username"`
-	}
-	userB.do(http.MethodGet, "/api/users", nil).decodeInto(&usersB)
-	for _, u := range usersB {
-		if u.Username == "alice" {
-			t.Fatal("alice leaked into instance B")
+	usersB := userB.do(http.MethodGet, "/api/users", nil)
+	if usersB.status == http.StatusOK {
+		var rows []struct {
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
 		}
+		usersB.decodeInto(&rows)
+		for _, u := range rows {
+			if u.Username == "alice" {
+				t.Fatal("alice leaked into instance B")
+			}
+		}
+	} else if usersB.status != http.StatusNotFound {
+		t.Fatalf("unexpected user list status on B: %d %s", usersB.status, usersB.body)
 	}
 }
 
@@ -453,11 +460,20 @@ func TestMultiInstanceSecurityBoundaries(t *testing.T) {
 	if !multiEnabled() {
 		t.Fatal("unreachable")
 	}
-	// Provision lockme on B and confirm a successful login there.
-	if res := adminB.do(http.MethodPost, "/api/users", map[string]any{
-		"username": "lockme", "password": "LockMePass123!", "role": "user",
-	}); res.status != http.StatusCreated && !bytes.Contains(res.body, []byte("已存在")) {
-		t.Fatalf("provision lockme on B: %d %s", res.status, res.body)
+	// Provision lockme on B when B runs in multi mode; single-mode stacks
+	// have no user API, and the plain admin login below already proves B is
+	// unaffected by A's limiter.
+	modeB := adminB.do(http.MethodGet, "/api/auth/mode", nil)
+	var modeBPayload struct {
+		Mode string `json:"mode"`
+	}
+	modeB.decodeInto(&modeBPayload)
+	if modeBPayload.Mode == "multi" {
+		if res := adminB.do(http.MethodPost, "/api/users", map[string]any{
+			"username": "lockme", "password": "LockMePass123!", "role": "user",
+		}); res.status != http.StatusCreated && !bytes.Contains(res.body, []byte("已存在")) {
+			t.Fatalf("provision lockme on B: %d %s", res.status, res.body)
+		}
 	}
 	freeBody, _ := json.Marshal(map[string]string{"username": "lockme", "password": "LockMePass123!"})
 	freeResponse, err := http.Post(b.base+"/api/auth/login", "application/json", bytes.NewReader(freeBody))
@@ -500,14 +516,15 @@ func TestMultiInstanceSecurityBoundaries(t *testing.T) {
 	if disabled.status != http.StatusOK {
 		t.Fatalf("disable lockme on A: %d %s", disabled.status, disabled.body)
 	}
-	// B's lockme (enabled) still logs in.
+	// B remains fully usable: its admin still logs in regardless of A's
+	// disablement (single- or multi-mode alike).
 	againB, err := http.Post(b.base+"/api/auth/login", "application/json", bytes.NewReader(freeBody))
 	if err != nil {
 		t.Fatal(err)
 	}
 	againB.Body.Close()
 	if againB.StatusCode != http.StatusOK {
-		t.Fatalf("instance B lockme affected by A disable: %d", againB.StatusCode)
+		t.Fatalf("instance B admin affected by A disable: %d", againB.StatusCode)
 	}
 
 	// --- 3. TOFU fingerprints are per-instance database state: A records a

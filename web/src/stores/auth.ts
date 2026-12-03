@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { authApi } from '@/api/auth'
 import { getToken, onUnauthorized, setStoredToken, TOKEN_KEY, USER_KEY } from '@/api/client'
-import type { AuthUser } from '@/types'
+import type { AuthMode, AuthUser } from '@/types'
 
 function readStoredUser(): AuthUser | null {
   try {
@@ -16,8 +16,19 @@ function readStoredUser(): AuthUser | null {
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(getToken())
   const user = ref<AuthUser | null>(readStoredUser())
+  // Defaults to multi so the very first render never hides admin entry points
+  // before /auth/me answers; single-user deployments flip it immediately.
+  const authMode = ref<AuthMode>((localStorage.getItem('airconnector.authmode') as AuthMode) || 'multi')
   const isAuthenticated = computed(() => Boolean(token.value))
   const isAdmin = computed(() => user.value?.role === 'admin')
+  const isSingleUser = computed(() => authMode.value === 'single')
+
+  async function refreshMode() {
+    const mode = await authApi.mode()
+    authMode.value = mode
+    localStorage.setItem('airconnector.authmode', mode)
+    return mode
+  }
 
   function persist() {
     setStoredToken(token.value)
@@ -30,6 +41,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = result.token
     user.value = result.user
     persist()
+    void refreshMode().catch(() => {})
     return result
   }
 
@@ -37,6 +49,10 @@ export const useAuthStore = defineStore('auth', () => {
     if (!token.value) return null
     const me = await authApi.me()
     user.value = me
+    if (me.auth_mode) {
+      authMode.value = me.auth_mode
+      localStorage.setItem('airconnector.authmode', me.auth_mode)
+    }
     persist()
     return me
   }
@@ -54,5 +70,5 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   })
 
-  return { token, user, isAuthenticated, isAdmin, login, fetchMe, logout }
+  return { token, user, isAuthenticated, isAdmin, isSingleUser, authMode, login, fetchMe, refreshMode, logout }
 })

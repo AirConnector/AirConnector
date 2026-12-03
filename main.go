@@ -151,7 +151,10 @@ func runServer() {
 
 	transferManager := service.NewServerTransferManager(sftpPool)
 
-	authHandler := &handler.AuthHandler{DB: database, JWT: jwtManager, Limiter: loginLimiter, Tickets: ticketManager}
+	authHandler := &handler.AuthHandler{
+		DB: database, JWT: jwtManager, Limiter: loginLimiter,
+		Tickets: ticketManager, AuthMode: cfg.AuthMode,
+	}
 	userHandler := &handler.UserHandler{DB: database, Hub: sessionHub, Pool: sftpPool}
 	hostHandler := &handler.HostHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool, Hub: sessionHub}
 	credentialHandler := &handler.CredentialHandler{DB: database, Cipher: cipher, SSH: sshClient, Pool: sftpPool}
@@ -167,6 +170,7 @@ func runServer() {
 		authHandler, userHandler, hostHandler, credentialHandler, commandHandler,
 		wsHandler, sftpHandler, adminHandler, cfg.TrustedProxies,
 		&middleware.Auth{DB: database, JWT: jwtManager, Tickets: ticketManager},
+		cfg.AuthMode,
 	)
 	if err != nil {
 		log.Fatalf("AirConnector route error: %v", err)
@@ -210,6 +214,7 @@ func buildRouter(
 	adminHandler *handler.AdminHandler,
 	trustedProxies []string,
 	authMiddleware *middleware.Auth,
+	authMode string,
 ) (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
@@ -250,6 +255,7 @@ func buildRouter(
 		// Single-use ticket for WebSocket/download URLs (browser APIs that
 		// cannot set an Authorization header).
 		private.POST("/auth/ticket", authHandler.IssueTicket)
+		private.GET("/auth/mode", authHandler.GetAuthMode)
 
 		private.GET("/hosts", hostHandler.List)
 		private.GET("/hosts/groups", hostHandler.Groups)
@@ -301,14 +307,16 @@ func buildRouter(
 		private.GET("/ws/ssh/:hostId", wsHandler.Connect)
 		private.GET("/ws/sftp/:hostId/tail", sftpHandler.Tail)
 
-		admin := private.Group("/users")
-		admin.Use(middleware.RequireAdmin())
-		{
-			admin.GET("", userHandler.List)
-			admin.POST("", userHandler.Create)
-			admin.PUT("/:id", userHandler.Update)
-			admin.POST("/:id/password", userHandler.ResetPassword)
-			admin.DELETE("/:id", userHandler.Delete)
+		if authMode == config.AuthModeMulti {
+			admin := private.Group("/users")
+			admin.Use(middleware.RequireAdmin())
+			{
+				admin.GET("", userHandler.List)
+				admin.POST("", userHandler.Create)
+				admin.PUT("/:id", userHandler.Update)
+				admin.POST("/:id/password", userHandler.ResetPassword)
+				admin.DELETE("/:id", userHandler.Delete)
+			}
 		}
 
 		systemAdmin := private.Group("/admin")

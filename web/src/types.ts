@@ -1,5 +1,7 @@
 export type Role = 'admin' | 'user'
 
+export type AuthMode = 'single' | 'multi'
+
 export interface AuthUser {
   id: number
   username: string

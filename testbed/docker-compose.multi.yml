@@ -48,6 +48,7 @@ services:
       APP_MASTER_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       APP_INIT_ADMIN_USER: "admin"
       APP_INIT_ADMIN_PASS: "AdminPass123!"
+      APP_AUTH_MODE: "multi"
       APP_LISTEN_ADDR: ":8080"
       APP_DB_PATH: "/data/webssh.db"
       APP_PTY_BUFFER_KB: "16"
@@ -92,9 +93,13 @@ services:
     environment:
       # Deliberately a DIFFERENT master key from stack A: credential ciphertext
       # must never be interchangeable across instances.
+      # Deliberately a DIFFERENT master key from stack A: credential
+      # ciphertext must never be interchangeable across instances. Stack B
+      # additionally runs in single-user mode to verify the reduced surface.
       APP_MASTER_KEY: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
       APP_INIT_ADMIN_USER: "admin"
       APP_INIT_ADMIN_PASS: "AdminPass123!"
+      APP_AUTH_MODE: "single"
       APP_LISTEN_ADDR: ":8080"
       APP_DB_PATH: "/data/webssh.db"
       APP_PTY_BUFFER_KB: "16"

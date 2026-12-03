@@ -32,6 +32,7 @@ AirConnector 是一款轻量级、单二进制部署的 WebSSH 与 SFTP 管理�
 
 ### 认证、用户与登录保护
 
+- [x] `AUTH-00` 运行模式：`APP_AUTH_MODE=single`（默认，单用户——仅管理员一人，用户管理 API 与界面不存在）或 `multi`（多用户管理）；`/api/auth/mode` 暴露当前模式供前端自适应
 - [x] `AUTH-01` 用户名 + 密码登录，密码使用 bcrypt 校验
 - [x] `AUTH-02` 无状态 JWT 鉴权，默认有效期 7 天；每次请求回查数据库用户状态
 - [x] `AUTH-03` 前端退出登录并清理本地 Token 与用户信息
@@ -487,6 +488,7 @@ make docker-build
 | `APP_DB_PATH` | 否 | `./data/webssh.db`（容器内 `/data/webssh.db`） | SQLite 文件路径，自动创建父目录 |
 | `APP_INIT_ADMIN_USER` | 否 | `admin` | 空数据库时初始化的管理员用户名 |
 | `APP_INIT_ADMIN_PASS` | 否 | 随机生成并打印 | 空数据库时初始化的管理员密码 |
+| `APP_AUTH_MODE` | 否 | `single` | 运行模式：`single`（单用户，默认）仅有管理员一人，用户管理 API 与界面不存在；`multi` 开启多用户管理。非法值启动即失败 |
 | `APP_TRUSTED_PROXIES` | 否 | 空（不信任代理头） | 逗号分隔的可信反向代理 IP/CIDR。配置后 Gin 使用 `ClientIP()` 识别真实客户端 IP |
 | `APP_PTY_GRACE_SECONDS` | 否 | `120` | 链路 A 非主动断开后保留 SessionHub 会话的宽限秒数，`0` 表示立即回收，最大 86400 |
 | `APP_PTY_BUFFER_KB` | 否 | `512` | 每个托管会话的 OffsetRingBuffer 容量（KB），允许 16–16384 |
