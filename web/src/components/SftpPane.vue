@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, ref, watch, type Component } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import {
   NBreadcrumb,
   NBreadcrumbItem,
@@ -55,8 +55,8 @@ import FilePreviewDialog from '@/components/FilePreviewDialog.vue'
 import LogTailDialog from '@/components/LogTailDialog.vue'
 import type { Host, RemoteSearchResult, SFTPBookmark, SFTPEntry } from '@/types'
 
-const props = defineProps<{ host: Host; visible: boolean }>()
-const emit = defineEmits<{ 'open-terminal': [path: string] }>()
+const props = defineProps<{ host: Host; visible: boolean; collapsed?: boolean }>()
+const emit = defineEmits<{ 'open-terminal': [path: string]; 'update:collapsed': [value: boolean] }>()
 
 interface FSEntry {
   isFile: boolean
@@ -153,10 +153,23 @@ function moreOptions(row: SFTPEntry): DropdownOption[] {
     { label: '删除', key: 'delete', icon: () => icon(Trash2) },
   ]
 }
+// Narrow side-pane flag: the file pane lives in a fixed-ratio split, so
+// secondary columns collapse to keep the name column readable.
+const paneHost = ref<HTMLElement | null>(null)
+const narrowPane = ref(false)
+let paneResizeObserver: ResizeObserver | null = null
+onMounted(() => {
+  paneResizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) narrowPane.value = entry.contentRect.width < 420
+  })
+  if (paneHost.value) paneResizeObserver.observe(paneHost.value)
+})
+onBeforeUnmount(() => paneResizeObserver?.disconnect())
+
 const columns = computed<DataTableColumns<SFTPEntry>>(() => [
-  { type: 'selection', width: 38 },
+  { type: 'selection', width: narrowPane.value ? 30 : 38 },
   {
-    title: '名称', key: 'name', minWidth: 290, sorter: true, sortOrder: sortBy.value === 'name' ? tableSort.value : false,
+    title: '名称', key: 'name', minWidth: narrowPane.value ? 72 : 120, sorter: true, sortOrder: sortBy.value === 'name' ? tableSort.value : false,
     render: (row) => h('div', { class: ['file-cell', { hidden: row.name.startsWith('.') }] }, [
       h('span', { class: ['file-icon', fileTone(row)] }, [icon(fileIcon(row), 15)]),
       h('span', {
@@ -166,11 +179,11 @@ const columns = computed<DataTableColumns<SFTPEntry>>(() => [
       row.is_symlink ? h('span', { class: 'symlink-tag' }, 'LINK') : null,
     ]),
   },
-  { title: '大小', key: 'size', width: 106, align: 'right', sorter: true, sortOrder: sortBy.value === 'size' ? tableSort.value : false, render: (row) => h('span', { class: 'size-cell mono' }, row.is_dir ? '—' : formatBytes(row.size)) },
-  { title: '权限', key: 'mode', width: 90, render: (row) => h('span', { class: 'mode-cell mono' }, row.mode) },
-  { title: '修改时间', key: 'mod_time', width: 165, sorter: true, sortOrder: sortBy.value === 'mod_time' ? tableSort.value : false, render: (row) => h('span', { class: 'time-cell' }, formatDate(row.mod_time)) },
+  { title: '大小', key: 'size', width: narrowPane.value ? 56 : 64, align: 'right', sorter: !narrowPane.value, sortOrder: sortBy.value === 'size' ? tableSort.value : false, render: (row) => h('span', { class: 'size-cell mono' }, row.is_dir ? '—' : formatBytes(row.size)) },
+  ...((narrowPane.value ? [] : [{ title: '权限', key: 'mode', width: 56, render: (row: SFTPEntry) => h('span', { class: 'mode-cell mono' }, row.mode) }] as DataTableColumns<SFTPEntry>)),
+  ...((narrowPane.value ? [] : [{ title: '修改时间', key: 'mod_time', width: 110, sorter: true, sortOrder: sortBy.value === 'mod_time' ? tableSort.value : false, render: (row: SFTPEntry) => h('span', { class: 'time-cell' }, formatDate(row.mod_time)) }] as DataTableColumns<SFTPEntry>)),
   {
-    title: '操作', key: 'actions', width: 178, fixed: 'right',
+    title: '操作', key: 'actions', width: narrowPane.value ? 76 : 96,
     render: (row) => h('div', { class: 'file-actions' }, [
       row.is_dir
         ? h(NButton, { text: true, size: 'small', onClick: () => navigate(row.path) }, { default: () => '打开' })
@@ -614,7 +627,21 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
 </script>
 
 <template>
-  <section class="sftp-shell" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+  <section ref="paneHost" class="sftp-shell" :class="{ collapsed: props.collapsed, 'narrow-pane': narrowPane }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+    <!-- Collapsed rail: mirror of the command sidebar rail -->
+    <div v-if="props.collapsed" class="files-collapsed-rail">
+      <NButton quaternary circle class="rail-button expand" title="展开文件管理" @click="emit('update:collapsed', false)">
+        <template #icon><NIcon><FolderOpen /></NIcon></template>
+      </NButton>
+      <div class="rail-icon"><NIcon><Files /></NIcon></div>
+      <div class="rail-text">文件</div>
+      <span class="rail-count mono">{{ entries.length }}</span>
+      <div class="rail-spacer" />
+      <NButton quaternary circle class="rail-button" title="刷新目录" @click="refresh">
+        <template #icon><NIcon><RefreshCw /></NIcon></template>
+      </NButton>
+    </div>
+    <template v-else>
     <header class="sftp-header">
       <div class="path-row">
         <NButton quaternary circle size="small" class="path-tool" :disabled="!canGoUp" title="上一级目录" @click="goUp"><template #icon><NIcon><ArrowUp /></NIcon></template></NButton>
@@ -671,7 +698,7 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
       <NDataTable
         size="small" remote class="sftp-table"
         :columns="columns" :data="entries" :loading="loading" :row-key="(row: SFTPEntry) => row.path"
-        :row-props="rowProps" :checked-row-keys="selectedKeys" :scroll-x="872" :header-height="37"
+        :row-props="rowProps" :checked-row-keys="selectedKeys" :scroll-x="narrowPane ? 300 : 450" :header-height="37"
         @update:checked-row-keys="onSelectionChange" @update:sorter="onSortChange"
       >
         <template #empty>
@@ -714,11 +741,19 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
     <input ref="fileInput" type="file" multiple hidden @change="onFilePicked" />
     <input ref="folderInput" type="file" webkitdirectory multiple hidden @change="onFolderPicked" />
     <FileEditorModal v-model="editorOpen" :host-id="host.id" :entry="editingEntry" :line="editorLine" @saved="onEditorSaved" />
+    </template>
   </section>
 </template>
 
 <style scoped>
-.sftp-shell { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ac-panel); border: 1px solid var(--ac-border); border-radius: 12px; overflow: hidden; color: var(--ac-text); }
+.sftp-shell { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ac-panel); border: 1px solid var(--ac-border); border-radius: 6px; overflow: hidden; color: var(--ac-text); }
+/* Collapsed rail mirrors the command sidebar rail. */
+.files-collapsed-rail { height: 100%; display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 8px; background: var(--ac-panel-inset); }
+.files-collapsed-rail .rail-button.expand { color: var(--ac-primary); }
+.rail-icon { color: var(--ac-text-secondary); }
+.rail-text { writing-mode: vertical-rl; letter-spacing: .2em; color: var(--ac-text-muted); font-size: 10px; }
+.rail-count { color: var(--ac-text-secondary); font-size: 9px; }
+.rail-spacer { flex: 1; }
 .sftp-header { flex: 0 0 auto; border-bottom: 1px solid var(--ac-border); background: var(--ac-panel-raised); }
 .path-row { height: 44px; display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--ac-border); }
 .path-tool { flex: 0 0 27px; color: var(--ac-text-secondary); }
@@ -735,7 +770,7 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
 .path-edit { flex: 1; display: flex; align-items: center; gap: 6px; }
 .path-edit .n-input { max-width: 520px; font-family: var(--font-mono, monospace); font-size: 10px; }
 .path-meta { flex: 0 0 auto; margin-left: 10px; color: var(--ac-text-muted); font-size: 8px; }
-.action-row { min-height: 49px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.action-row { min-height: 49px; padding: 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .location-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .location-label { color: var(--ac-text-muted); font-family: var(--font-mono, monospace); font-size: 7px; letter-spacing: .12em; }
 .location-copy code { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-text-secondary); font-family: var(--font-mono, monospace); font-size: 10px; }
@@ -754,7 +789,9 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
 .file-icon.config { color: var(--ac-warning); }
 .file-icon.image { color: var(--ac-accent); }
 .file-icon.link { color: var(--ac-text-secondary); }
-.file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-text); font-size: 11px; }
+.file-name { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ac-text); font-size: 11px; }
+.narrow-pane .file-cell { flex-wrap: wrap; }
+.narrow-pane .file-name { white-space: normal; word-break: break-all; line-height: 1.3; }
 .file-name.clickable { cursor: pointer; }
 .file-name.clickable:hover { color: var(--ac-primary); text-decoration: underline; text-underline-offset: 2px; }
 .file-name.symlink { color: var(--ac-text-secondary); font-style: italic; }
@@ -765,7 +802,7 @@ onBeforeUnmount(() => { window.clearTimeout(refreshTimer); closeContextMenu() })
 .file-actions :deep(.n-button) { color: var(--ac-text-secondary); }
 .file-actions :deep(.n-button:hover) { color: var(--ac-primary); }
 .more-button { width: 24px; }
-.sftp-footer { flex: 0 0 31px; height: 31px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--ac-border); background: var(--ac-panel-raised); color: var(--ac-text-muted); font-size: 8px; }
+.sftp-footer { flex: 0 0 31px; height: 31px; white-space: nowrap; overflow: hidden; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--ac-border); background: var(--ac-panel-raised); color: var(--ac-text-muted); font-size: 8px; }
 .footer-left, .footer-right { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .footer-left .mono { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--ac-success); }
