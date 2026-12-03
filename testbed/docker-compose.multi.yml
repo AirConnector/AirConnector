@@ -1,0 +1,117 @@
+# Multi-instance testbed: two fully isolated AirConnector stacks sharing one
+# Docker host. Each stack gets its own network, targets and volume so we can
+# verify there is no cross-instance interference or data bleed, and run
+# parallel test suites against :18080 and :28080.
+#
+# Usage:
+#   docker compose -f testbed/docker-compose.yml up -d --build
+#   docker compose -f testbed/docker-compose.multi.yml up -d --build
+#
+# Stack A: app :18080, targets :2222/:2223/:2224  (network testbed-a)
+# Stack B: app :28080, targets :3222/:3223/:3224  (network testbed-b)
+
+x-common-target: &common-target
+  restart: unless-stopped
+
+services:
+  # ---------------------------------------------------------------- stack A
+  target-ubuntu-a:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.ubuntu }
+    hostname: target-ubuntu
+    ports:
+      - "2222:22"
+    networks: [testbed-a]
+  target-alpine-a:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.alpine }
+    hostname: target-alpine
+    ports:
+      - "2223:22"
+    networks: [testbed-a]
+  target-screen-a:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.screen }
+    hostname: target-screen
+    ports:
+      - "2224:22"
+    networks: [testbed-a]
+  airconnector-a:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: "1.3.0-test-a"
+        COMMIT: "testbed-a"
+        BUILD_TIME: "2026-12-01T00:00:00Z"
+    environment:
+      APP_MASTER_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      APP_INIT_ADMIN_USER: "admin"
+      APP_INIT_ADMIN_PASS: "AdminPass123!"
+      APP_LISTEN_ADDR: ":8080"
+      APP_DB_PATH: "/data/webssh.db"
+      APP_PTY_BUFFER_KB: "16"
+      APP_PTY_GRACE_SECONDS: "5"
+      APP_SSH_RECONNECT_TIMEOUT_SECONDS: "20"
+    ports:
+      - "18080:8080"
+    volumes: [testbed-a-data:/data]
+    networks: [testbed-a]
+    depends_on: [target-ubuntu-a, target-alpine-a, target-screen-a]
+
+  # ---------------------------------------------------------------- stack B
+  target-ubuntu-b:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.ubuntu }
+    hostname: target-ubuntu
+    ports:
+      - "3222:22"
+    networks: [testbed-b]
+  target-alpine-b:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.alpine }
+    hostname: target-alpine
+    ports:
+      - "3223:22"
+    networks: [testbed-b]
+  target-screen-b:
+    <<: *common-target
+    build: { context: ., dockerfile: Dockerfile.screen }
+    hostname: target-screen
+    ports:
+      - "3224:22"
+    networks: [testbed-b]
+  airconnector-b:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: "1.3.0-test-b"
+        COMMIT: "testbed-b"
+        BUILD_TIME: "2026-12-01T00:00:00Z"
+    environment:
+      # Deliberately a DIFFERENT master key from stack A: credential ciphertext
+      # must never be interchangeable across instances.
+      APP_MASTER_KEY: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      APP_INIT_ADMIN_USER: "admin"
+      APP_INIT_ADMIN_PASS: "AdminPass123!"
+      APP_LISTEN_ADDR: ":8080"
+      APP_DB_PATH: "/data/webssh.db"
+      APP_PTY_BUFFER_KB: "16"
+      APP_PTY_GRACE_SECONDS: "5"
+      APP_SSH_RECONNECT_TIMEOUT_SECONDS: "20"
+    ports:
+      - "28080:8080"
+    volumes: [testbed-b-data:/data]
+    networks: [testbed-b]
+    depends_on: [target-ubuntu-b, target-alpine-b, target-screen-b]
+
+networks:
+  testbed-a:
+    driver: bridge
+  testbed-b:
+    driver: bridge
+
+volumes:
+  testbed-a-data:
+  testbed-b-data:

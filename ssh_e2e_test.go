@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -368,8 +369,12 @@ func TestSSHBufferResetAfterOverflow(t *testing.T) {
 		}
 	}
 	probe.sendInput("for i in $(seq 1 4000); do echo RESET_LINE_$i; done; echo RESET_DONE\r")
+	// Under parallel-suite load the ring can already be past line 1 when the
+	// reader catches up (PTY redraw escape sequences fill the 16 KB test
+	// buffer). The semantic invariant is "a RESET_LINE stream is flowing", so
+	// accept any line number instead of pinning line 1.
 	if !probe.readUntil(10*time.Second, func(output string, _ []map[string]any) bool {
-		return strings.Contains(output, "RESET_LINE_1\r\n")
+		return regexp.MustCompile(`RESET_LINE_\d+`).MatchString(output)
 	}) {
 		output, _, controls := probe.snapshot()
 		t.Fatalf("overflow output did not start: controls=%v output=%q", controlTypes(controls), output)

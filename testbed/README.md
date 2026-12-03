@@ -40,3 +40,17 @@ Tear down:
 ```sh
 docker compose -f testbed/docker-compose.yml down -v
 ```
+
+## 多实例隔离测试床
+
+`docker-compose.multi.yml` 同时启动两套完全隔离的栈（独立网络/卷/主密钥），用于验证多实例部署的互不干扰与越权边界。详见 [docs/TEST-REPORT.md](../docs/TEST-REPORT.md) 第 7 节。
+
+```bash
+docker compose -f docker-compose.multi.yml up -d --build
+AIRCONNECTOR_MULTI_TEST=1 go test -count=1 -run 'TestMultiInstance|TestPerf' ../
+```
+
+| 栈 | 应用 | 目标机 ubuntu/alpine/screen |
+| --- | --- | --- |
+| A | :18080 | :2222 / :2223 / :2224 |
+| B | :28080 | :3222 / :3223 / :3224 |

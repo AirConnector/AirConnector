@@ -215,3 +215,60 @@ HTTP handler 主要由根包 API 集成测试从外部驱动；单独运行 `int
 
 - 大目录（1000+ 项）的 `virtual-scroll` 待在嵌套 flex 布局修复后重新启用并复测。
 - 亮色模式下终端区仍保持深色画布（终端主题独立于应用主题），与规范一致。
+
+## 7. 2026-12-03 多实例 Docker 测试床（隔离 / 越权 / 并发 / 性能）
+
+### 7.1 拓扑
+
+[testbed/docker-compose.multi.yml](../testbed/docker-compose.multi.yml) 启动**两套完全隔离的 AirConnector 栈**：
+
+| | 栈 A | 栈 B |
+| --- | --- | --- |
+| 应用端口 | 18080 | 28080 |
+| 目标机（ubuntu/alpine/screen） | 2222/2223/2224 | 3222/3223/3224 |
+| Docker 网络 | testbed-a | testbed-b |
+| 数据卷 | testbed-a-data | testbed-b-data |
+| APP_MASTER_KEY | 012345…cdef | fedcba…3210（**刻意不同**） |
+
+应用通过 Docker 网络以主机名（`target-ubuntu-a`）直连目标机；目标机同时映射宿主端口，供既有 E2E 套件并行复用。
+
+### 7.2 多实例隔离与安全用例（[multi_instance_test.go](../multi_instance_test.go)）
+
+| 用例 | 验证内容 | 结果 |
+| --- | --- | --- |
+| `TestMultiInstanceIsolation` | 双实例同名主机互不影响；A 创建的凭据不出现在 B；A 删除主机不影响 B 同名主机 | PASS |
+| `TestMultiInstanceCrossInstanceTicketRejection` | A 签发的一次性 ticket 重放到 B 必须 401；A 的 JWT 在 B（不同签名密钥）必须 401 | PASS |
+| `TestMultiInstancePrivilegeMatrix` | 同实例内普通用户 alice 对 admin 主机 GET/PUT/DELETE 不得越权；alice 无法访问 /api/users 与备份；alice 账号不出现在 B | PASS |
+| `TestMultiInstanceConcurrentSessions` | 双实例同时开 PTY 打各自标记，输出互不串扰 | PASS |
+| `TestMultiInstanceSecurityBoundaries` | 登录限流按实例独立（A 锁定不影响 B）；禁用 A 的用户不影响 B；TOFU 指纹为各实例独立数据库状态 | PASS |
+
+### 7.3 性能下限用例（[perf_testbed_test.go](../perf_testbed_test.go)）
+
+| 用例 | 结果 | 下限 |
+| --- | --- | --- |
+| 会话建立（登录→ticket→WS→connected）5 次取最差 | **160 ms** | 8s |
+| 10 路并发 PTY echo | **171 ms** | 60s |
+| 16 MiB SFTP 上传/下载（浏览器→应用→SFTP→目标机全链路） | 上传 33~180 MiB/s / 下载 44~173 MiB/s | 2 MiB/s |
+
+### 7.4 并行 E2E 回归
+
+既有 SSH/SFTP E2E 套件**同时对 A（:2222）与 B（:3222）两套目标机并行执行**：两栈全部通过（19.9s / 20.3s，0 失败），直接证明多实例并行工作互不干扰。
+
+期间修复一个套件脆弱断言：`TestSSHBufferResetAfterOverflow` 原来钉死 `RESET_LINE_1`，在并行负载下 16KB 测试读缓冲被 PTY 重绘转义占满时可能错过最早几行；放宽为匹配任意 `RESET_LINE_<n>`（语义不变：环形溢出后 buffer_reset + 快照完整），3 次隔离重跑 + 并行重跑均稳定通过。
+
+### 7.5 用法
+
+```bash
+# 启动双栈
+docker compose -f testbed/docker-compose.multi.yml up -d --build
+
+# 多实例隔离 + 安全 + 性能
+AIRCONNECTOR_MULTI_TEST=1 \
+AIRCONNECTOR_A_URL=http://127.0.0.1:18080 AIRCONNECTOR_B_URL=http://127.0.0.1:28080 \
+AIRCONNECTOR_A_SSH=target-ubuntu-a AIRCONNECTOR_B_SSH=target-ubuntu-b \
+go test -count=1 -run 'TestMultiInstance|TestPerf' ./
+
+# 既有 SSH/SFTP E2E 并行复用两套目标机（两个终端同时执行）
+AIRCONNECTOR_TEST_SSH=1 AIRCONNECTOR_TEST_SSH_PORT=2222 ... go test -run 'TestSSH|TestSFTP' ./
+AIRCONNECTOR_TEST_SSH=1 AIRCONNECTOR_TEST_SSH_PORT=3222 ... go test -run 'TestSSH|TestSFTP' ./
+```
