@@ -353,26 +353,26 @@ function openTerminalAt(path: string) {
     </header>
 
     <div class="session-body">
-      <!-- 外层：快捷指令(1) | 右侧主区；内层：终端(3) | 文件管理(1)。两侧均可折叠为窄轨 -->
+      <!-- 外层：文件管理(1) | 右侧主区；内层：终端(3) | 快捷指令(1)。两侧均可折叠为窄轨 -->
       <NSplit
         direction="horizontal"
-        :default-size="commandsCollapsed ? 0.04 : 0.2"
+        :default-size="filesCollapsed ? 0.04 : 0.2"
         :watch-props="['defaultSize']"
-        :max="commandsCollapsed ? 0.04 : 0.32"
-        :min="commandsCollapsed ? 0.04 : 0.12"
+        :max="filesCollapsed ? 0.04 : 0.32"
+        :min="filesCollapsed ? 0.04 : 0.12"
         :disabled="commandsCollapsed"
         class="session-split"
         @update:size="fitVisibleTerminals"
       >
         <template #1>
-          <CommandSidebar
-            v-if="commandsVisible"
-            :os-name="osName"
-            :os-version="osVersion"
-            :pretty-name="prettyName"
-            :collapsed="commandsCollapsed"
-            @update:collapsed="commandsCollapsed = $event"
-            @execute="executeCommand"
+          <SftpPane
+            ref="sftpRef"
+            :key="`sftp-${activeHost.id}`"
+            :host="activeHost"
+            :visible="filesVisible"
+            :collapsed="filesCollapsed"
+            @update:collapsed="filesCollapsed = $event"
+            @open-terminal="openTerminalAt"
           />
         </template>
 
@@ -380,10 +380,10 @@ function openTerminalAt(path: string) {
           <div class="primary-pane">
             <NSplit
               direction="horizontal"
-              :default-size="filesCollapsed ? 1 : 0.75"
+              :default-size="commandsCollapsed ? 1 : 0.75"
               :watch-props="['defaultSize']"
-              :max="filesCollapsed ? 1 : 0.88"
-              :min="filesCollapsed ? 1 : 0.5"
+              :max="commandsCollapsed ? 1 : 0.88"
+              :min="commandsCollapsed ? 1 : 0.5"
               :disabled="filesCollapsed"
               class="work-split"
               @update:size="fitVisibleTerminals"
@@ -470,14 +470,14 @@ function openTerminalAt(path: string) {
               </template>
 
               <template #2>
-                <SftpPane
-                  ref="sftpRef"
-                  :key="`sftp-${activeHost.id}`"
-                  :host="activeHost"
-                  :visible="filesVisible"
-                  :collapsed="filesCollapsed"
-                  @update:collapsed="filesCollapsed = $event"
-                  @open-terminal="openTerminalAt"
+                <CommandSidebar
+                  v-if="commandsVisible"
+                  :os-name="osName"
+                  :os-version="osVersion"
+                  :pretty-name="prettyName"
+                  :collapsed="commandsCollapsed"
+                  @update:collapsed="commandsCollapsed = $event"
+                  @execute="executeCommand"
                 />
               </template>
             </NSplit>
